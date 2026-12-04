@@ -84,6 +84,9 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🎭 Cultura", callback_data=f"cat:{draft.id}:cultura"),
         ],
         [
+            InlineKeyboardButton("📣 La Audiencia Zumba", callback_data=f"cat:{draft.id}:comunidad"),
+        ],
+        [
             InlineKeyboardButton(
                 "🏷 Quitar referencia" if draft.include_attribution else "🏷 Agregar referencia",
                 callback_data=f"attr:{draft.id}",
@@ -104,7 +107,7 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}"
     question_banner = (
         "❓ No detecté con seguridad qué categoría es. "
-        "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional o Cultura) para re-redactarla antes de publicar."
+        "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional, Cultura o La Audiencia Zumba) para re-redactarla antes de publicar."
         if draft.category_uncertain
         else ""
     )
@@ -203,8 +206,8 @@ class TelegramController:
 
         self.db.record_submission(sender_user.id)
         await reply_target.reply_text(
-            "🦟 ¡Gracias! Tu nota, foto o reporte ya llegó a la redacción de Zumbido Informativo "
-            "para revisión y aprobación."
+            "🦟 ¡Gracias! Tu nota, foto o reporte ya llegó a la sección «La Audiencia Zumba» "
+            "de Zumbido Informativo para revisión y aprobación."
         )
         admin_id = self._admin_chat_id()
         if admin_id:
@@ -294,12 +297,12 @@ class TelegramController:
         if not self.is_authorized(user_id):
             if self.settings.public_submissions_enabled:
                 await update.effective_message.reply_text(
-                    "🦟 ¡Bienvenido al Buzón Ciudadano de Zumbido Informativo!\n\n"
+                    "🦟 ¡Bienvenido al Buzón Ciudadano «La Audiencia Zumba» de Zumbido Informativo!\n\n"
                     "Puedes enviarnos por aquí:\n"
-                    "• Una noticia, denuncia, suceso, historia o leyenda en texto.\n"
+                    "• Una noticia, denuncia ciudadana, reporte vecinal, suceso o historia.\n"
                     "• Fotos o videos con una breve descripción de lo ocurrido.\n"
                     "• Un enlace de noticia.\n\n"
-                    "Tu envío llegará de forma privada a nuestra redacción para ser revisado antes de publicarse."
+                    "Tu envío llegará de forma privada a nuestra redacción para ser revisado antes de publicarse en la sección La Audiencia Zumba."
                 )
             else:
                 await self._reject_unauthorized(update)
@@ -536,6 +539,8 @@ class TelegramController:
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
+        if not is_admin and chosen_cat is None:
+            chosen_cat = PostCategory.COMUNIDAD
         source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
             external_id=make_external_id("tgphoto", f"{msg.chat_id}:{msg.message_id}"),
@@ -577,6 +582,8 @@ class TelegramController:
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
+        if not is_admin and chosen_cat is None:
+            chosen_cat = PostCategory.COMUNIDAD
         source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
             external_id=make_external_id("tgvideo", f"{msg.chat_id}:{msg.message_id}"),
@@ -688,6 +695,9 @@ class TelegramController:
                 else:
                     content.body = f"{user_note}\n\n{content.body}".strip()
 
+            if not is_admin and chosen_category is None:
+                chosen_category = PostCategory.COMUNIDAD
+
             content = await prepare_content_for_draft(
                 content,
                 self.settings,
@@ -705,6 +715,8 @@ class TelegramController:
 
         # 3. Texto plano sin enlaces: redactar como nota seria con el estilo de la página
         chosen_cat, clean_body = _parse_category_prefix(text)
+        if not is_admin and chosen_cat is None:
+            chosen_cat = PostCategory.COMUNIDAD
         content = ExtractedContent(
             external_id=make_external_id("tgtext", f"{msg.chat_id}:{msg.message_id}"),
             source_name="Telegram" if is_admin else "Buzón Ciudadano",

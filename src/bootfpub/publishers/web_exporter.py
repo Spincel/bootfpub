@@ -69,6 +69,8 @@ def _extract_article_structure(draft: DraftPost, slogan: str) -> tuple[str, str,
                 "Más cobertura de México y Nayarit",
                 "Impulsemos el talento",
                 "¿Piensas asistir?",
+                "¿Pasa algo similar en tu colonia?",
+                "La Audiencia Zumba: tu reporte también es noticia.",
             )
         ):
             continue

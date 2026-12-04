@@ -21,6 +21,7 @@ class PostCategory(StrEnum):
     SUCESO = "suceso"
     NACIONAL = "nacional"
     CULTURA = "cultura"
+    COMUNIDAD = "comunidad"
 
 
 CATEGORY_LABELS: dict[PostCategory, str] = {
@@ -31,6 +32,7 @@ CATEGORY_LABELS: dict[PostCategory, str] = {
     PostCategory.SUCESO: "🚨 Suceso / Seguridad",
     PostCategory.NACIONAL: "🇲🇽 Nacional",
     PostCategory.CULTURA: "🎭 Cultura",
+    PostCategory.COMUNIDAD: "📣 La Audiencia Zumba",
 }
 
 

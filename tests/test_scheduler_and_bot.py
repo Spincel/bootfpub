@@ -8,7 +8,7 @@ from bootfpub.bot.telegram_bot import TelegramController, format_draft_preview
 from bootfpub.config import Settings
 from bootfpub.db import Database
 from bootfpub.extractors.fb_scraper import FacebookAuthRequiredError
-from bootfpub.models import DraftStatus, ExtractedContent, SourceType
+from bootfpub.models import DraftStatus, ExtractedContent, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher
 from bootfpub.scheduler import SourceMonitorService
 
@@ -235,6 +235,8 @@ async def test_citizen_submission_forwarded_to_admin_and_cannot_publish(tmp_path
     drafts = db.list_drafts(status=DraftStatus.PENDING)
     assert len(drafts) == 1
     assert drafts[0].source_name == "Buzón Ciudadano"
+    assert drafts[0].category == PostCategory.COMUNIDAD
+    assert "La Audiencia Zumba" in format_draft_preview(drafts[0], dry_run=False)
     assert drafts[0].include_attribution is False
     # Al ciudadano se le agradece y al admin (42) se le manda el borrador
     citizen_msg.reply_text.assert_awaited_once()

@@ -192,6 +192,17 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "ciudadanía",
         "reportan",
     ),
+    PostCategory.COMUNIDAD: (
+        "denuncia ciudadana",
+        "reporte ciudadano",
+        "buzón ciudadano",
+        "vecinos",
+        "colonia",
+        "bache",
+        "fuga de agua",
+        "alumbrado",
+        "audiencia zumba",
+    ),
 }
 
 _NOISE_PATTERNS = (
@@ -250,6 +261,11 @@ _LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
         "Detalles de esta actividad cultural:",
         "Lo que debes conocer sobre esta iniciativa:",
     ),
+    PostCategory.COMUNIDAD: (
+        "Reporte enviado por la ciudadanía a nuestro buzón:",
+        "La voz de nuestra comunidad se hace presente:",
+        "Ciudadanos nos comparten esta situación:",
+    ),
 }
 
 _OPENERS: dict[PostCategory, tuple[str, ...]] = {
@@ -282,6 +298,11 @@ _OPENERS: dict[PostCategory, tuple[str, ...]] = {
         "🎭 CULTURA Y SOCIEDAD |",
         "🎨 AGENDA CULTURAL |",
     ),
+    PostCategory.COMUNIDAD: (
+        "📣 LA AUDIENCIA ZUMBA |",
+        "🗣️ REPORTE CIUDADANO |",
+        "🦟 ZUMBANDO LA COMUNIDAD |",
+    ),
 }
 
 _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
@@ -309,6 +330,10 @@ _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
         "Impulsemos el talento, el arte y nuestras tradiciones.",
         "¿Piensas asistir? Comparte esta información.",
     ),
+    PostCategory.COMUNIDAD: (
+        "¿Pasa algo similar en tu colonia? Escríbenos a nuestro buzón ciudadano.",
+        "La Audiencia Zumba: tu reporte también es noticia.",
+    ),
 }
 
 
@@ -325,6 +350,7 @@ def detect_category_with_confidence(title: str | None, body: str) -> tuple[PostC
         return PostCategory.NOTICIA, False
 
     priority = [
+        PostCategory.COMUNIDAD,
         PostCategory.SUCESO,
         PostCategory.LEYENDA,
         PostCategory.DEPORTES,
