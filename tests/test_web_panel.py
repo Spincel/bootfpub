@@ -105,6 +105,7 @@ async def test_web_dashboard_draft_edit_and_publish(tmp_path: Path) -> None:
                 body="Cuerpo inicial de la nota",
                 link_url="https://portal.test/1",
                 local_media_paths=[str(img1), str(img2)],
+                source_published_at="2020-01-01T12:00:00+00:00",
             )
         )
         async with httpx.AsyncClient(
@@ -115,6 +116,7 @@ async def test_web_dashboard_draft_edit_and_publish(tmp_path: Path) -> None:
             assert r_home.status_code == 200
             assert f"/media/{draft.id}/0" in r_home.text
             assert "Publicará 2 de 2 fotos" in r_home.text
+            assert "Publicación antigua" in r_home.text
 
             r_media = await client.get(f"/media/{draft.id}/0")
             assert r_media.status_code == 200

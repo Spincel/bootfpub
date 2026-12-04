@@ -125,6 +125,7 @@ class Database:
         self._ensure_column("drafts", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "category_uncertain", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "single_photo_only", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("drafts", "source_published_at", "TEXT")
         self._ensure_column("user_edit_state", "edit_mode", "TEXT NOT NULL DEFAULT 'text'")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
@@ -336,10 +337,10 @@ class Database:
             """
             INSERT INTO drafts (
                 source_id, external_id, source_name, source_url, title, raw_body, category,
-                include_attribution, category_uncertain, caption, link_url, image_urls_json, local_media_paths_json,
-                status, created_at
+                include_attribution, category_uncertain, source_published_at, caption, link_url,
+                image_urls_json, local_media_paths_json, status, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -351,6 +352,7 @@ class Database:
                 chosen_cat.value,
                 int(include_attribution),
                 int(uncertain),
+                content.source_published_at,
                 caption,
                 content.link_url,
                 json.dumps(content.image_urls),
@@ -624,4 +626,5 @@ class Database:
             error_message=row["error_message"],
             created_at=str(row["created_at"]),
             published_at=row["published_at"],
+            source_published_at=row["source_published_at"] if "source_published_at" in row.keys() else None,
         )

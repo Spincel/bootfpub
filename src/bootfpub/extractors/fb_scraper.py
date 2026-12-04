@@ -118,10 +118,18 @@ async def _extract_article_element(
 
             let postLink = null;
             let externalLink = null;
+            let publishedText = null;
+            const dateRe = /^(\\d+\\s*(min|m|h|hr|hrs|d|sem|mes|año|años|día|días)|ayer|.*de\\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december).*)/i;
             for (const a of el.querySelectorAll('a[href]')) {
                 const href = a.href || '';
-                if (!postLink && (/\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\/|\\/photo/.test(href))) {
-                    postLink = href;
+                if (/\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\/|\\/photo/.test(href)) {
+                    if (!postLink) postLink = href;
+                    if (!publishedText) {
+                        const cand = (a.getAttribute('aria-label') || a.innerText || '').replace(/\\s+/g, ' ').trim();
+                        if (cand && cand.length <= 60 && dateRe.test(cand)) {
+                            publishedText = cand;
+                        }
+                    }
                 } else if (
                     !externalLink &&
                     href.startsWith('http') &&
@@ -151,6 +159,7 @@ async def _extract_article_element(
                 postLink,
                 externalLink,
                 images: images.slice(0, 10),
+                publishedText,
             };
         }""",
         article_index,
@@ -186,6 +195,7 @@ async def _extract_article_element(
         link_url=clean_external_link or canonical_post_link,
         image_urls=image_urls,
         local_media_paths=local_media,
+        source_published_at=(str(data.get("publishedText") or "").strip() or None),
     )
 
 
@@ -357,12 +367,19 @@ async def _extract_single_post_from_container(
             }
 
             let externalLink = null;
+            let publishedText = null;
+            const dateRe = /^(\\d+\\s*(min|m|h|hr|hrs|d|sem|mes|año|años|día|días)|ayer|.*de\\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december).*)/i;
             for (const a of root.querySelectorAll('a[href]')) {
                 if (isCommentArticle(a)) continue;
                 const href = a.href || '';
-                if (href.startsWith('http') && !href.includes('facebook.com') && !href.includes('fb.com')) {
+                if (!publishedText && /\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\/|\\/photo/.test(href)) {
+                    const cand = (a.getAttribute('aria-label') || a.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (cand && cand.length <= 60 && dateRe.test(cand)) {
+                        publishedText = cand;
+                    }
+                }
+                if (!externalLink && href.startsWith('http') && !href.includes('facebook.com') && !href.includes('fb.com')) {
                     externalLink = href;
-                    break;
                 }
             }
 
@@ -401,6 +418,7 @@ async def _extract_single_post_from_container(
                 externalLink,
                 images: images.slice(0, 10),
                 pageName,
+                publishedText,
             };
         }""",
         {"finalUrl": final_url, "docTitle": doc_title},
@@ -425,6 +443,7 @@ async def _extract_single_post_from_container(
         link_url=clean_external or final_url,
         image_urls=image_urls,
         local_media_paths=local_media,
+        source_published_at=(str(data.get("publishedText") or "").strip() or None),
     )
 
 

@@ -68,3 +68,39 @@ def test_fb_redirect_unwrap_and_challenge_detection() -> None:
     assert _unwrap_fb_redirect(wrapped) == "https://medio.mx/nota"
     assert _detect_challenge_or_login("https://www.facebook.com/login/", "Inicia sesión") is not None
     assert _detect_challenge_or_login("https://www.facebook.com/pagina", "Contenido normal") is None
+
+
+def test_source_published_at_extraction_and_age_calculation() -> None:
+    from datetime import UTC, datetime, timedelta
+    from bootfpub.models import describe_source_age
+
+    html = """
+    <html><head>
+      <meta property="og:title" content="Nota con fecha" />
+      <meta property="article:published_time" content="2026-12-01T10:00:00+00:00" />
+    </head><body></body></html>
+    """
+    article = parse_article_html(html, "https://noticias.example.com/nota-fecha")
+    assert article.source_published_at == "2026-12-01T10:00:00+00:00"
+
+    rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel><title>Medio</title><item>
+      <guid>g1</guid><title>T</title><link>https://m.test/1</link>
+      <pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate>
+    </item></channel></rss>"""
+    rss_items = parse_rss_xml(rss, "Fallback", "https://m.test/rss")
+    assert rss_items[0].source_published_at == "2026-12-01T10:00:00+00:00"
+
+    now = datetime(2026, 12, 4, 16, 0, tzinfo=UTC)
+    label_old, is_old = describe_source_age("2026-12-01T10:00:00+00:00", now=now)
+    assert is_old is True
+    assert "hace 3 días" in label_old
+
+    recent_iso = (now - timedelta(hours=3)).isoformat(timespec="seconds")
+    label_recent, is_old_recent = describe_source_age(recent_iso, now=now)
+    assert is_old_recent is False
+    assert "hace 3 h" in label_recent
+
+    fb_label, fb_old = describe_source_age("4 d", now=now)
+    assert fb_old is True
+    assert "4 d" in fb_label

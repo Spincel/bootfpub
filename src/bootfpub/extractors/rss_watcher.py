@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import calendar
+from datetime import UTC, datetime
+
 import feedparser
 import httpx
 from bs4 import BeautifulSoup
@@ -70,6 +73,17 @@ def parse_rss_xml(
 
         image_urls = _extract_entry_images(entry)
 
+        published_at: str | None = None
+        parsed_struct = entry.get("published_parsed") or entry.get("updated_parsed")
+        if parsed_struct:
+            try:
+                published_at = datetime.fromtimestamp(calendar.timegm(parsed_struct), tz=UTC).isoformat(timespec="seconds")
+            except (TypeError, ValueError, OverflowError):
+                published_at = None
+        if not published_at:
+            raw_pub = str(entry.get("published") or entry.get("updated") or "").strip()
+            published_at = raw_pub or None
+
         results.append(
             ExtractedContent(
                 external_id=make_external_id("rss", raw_id),
@@ -79,6 +93,7 @@ def parse_rss_xml(
                 body=body,
                 link_url=link_url,
                 image_urls=image_urls,
+                source_published_at=published_at,
             )
         )
 
@@ -114,6 +129,8 @@ async def fetch_rss_entries(
                             item.image_urls = article.image_urls
                         if not item.body and article.body:
                             item.body = article.body
+                        if not item.source_published_at and article.source_published_at:
+                            item.source_published_at = article.source_published_at
                     except httpx.HTTPError:
                         continue
         return entries

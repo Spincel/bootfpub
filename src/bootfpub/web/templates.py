@@ -14,6 +14,7 @@ from bootfpub.models import (
     Source,
     SourceType,
     WordFilterRule,
+    describe_source_age,
 )
 
 _VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
@@ -1044,6 +1045,9 @@ def _render_draft_card(draft: DraftPost) -> str:
     if clean_source.lower() not in ("", "telegram", "facebook", "zumbido informativo"):
         origin_note = f" · Origen detectado: {clean_source}"
 
+    age_label, is_old = describe_source_age(draft.source_published_at, draft.created_at)
+    old_badge = '<span class="badge badge-warn">⏳ Publicación antigua</span>' if is_old else ""
+
     link_html = (
         f'<div><a class="url-link" href="{escape(draft.link_url)}" target="_blank" rel="noopener noreferrer">🔗 Nota original</a></div>'
         if draft.link_url
@@ -1131,10 +1135,12 @@ def _render_draft_card(draft: DraftPost) -> str:
           <div>
             <div class="fb-author-name">Zumbido Informativo</div>
             <div class="fb-meta-sub">Borrador #{draft.id}{escape(origin_note)}</div>
+            <div class="fb-meta-sub">🕒 {escape(age_label)}</div>
           </div>
         </div>
         <div class="badges">
           {cat_badge}
+          {old_badge}
           {uncertain_badge}
           {status_badge}
         </div>

@@ -117,6 +117,8 @@ def _extract_json_ld(soup: BeautifulSoup) -> dict[str, str]:
             if not result.get("site_name") and isinstance(publisher, dict):
                 if isinstance(publisher.get("name"), str):
                     result["site_name"] = publisher["name"].strip()
+            if not result.get("published_at") and isinstance(item.get("datePublished"), str):
+                result["published_at"] = item["datePublished"].strip()
     return result
 
 
@@ -164,6 +166,22 @@ def parse_article_html(html: str, url: str) -> ExtractedContent:
     )
     image_urls = [urljoin(clean_url, raw_image)] if raw_image else []
 
+    published_at = (
+        _meta_content(
+            soup,
+            {"property": "article:published_time"},
+            {"property": "og:published_time"},
+            {"name": "pubdate"},
+            {"name": "publishdate"},
+            {"name": "date"},
+        )
+        or json_ld.get("published_at")
+    )
+    if not published_at:
+        time_tag = soup.find("time", attrs={"datetime": True})
+        if time_tag and time_tag.get("datetime"):
+            published_at = str(time_tag["datetime"]).strip() or None
+
     return ExtractedContent(
         external_id=make_external_id("url", clean_url),
         source_name=site_name,
@@ -172,6 +190,7 @@ def parse_article_html(html: str, url: str) -> ExtractedContent:
         body=description,
         link_url=clean_url,
         image_urls=image_urls,
+        source_published_at=published_at,
     )
 
 

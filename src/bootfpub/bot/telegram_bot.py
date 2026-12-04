@@ -43,6 +43,7 @@ from bootfpub.models import (
     ExtractedContent,
     PostCategory,
     SourceType,
+    describe_source_age,
 )
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.publishers.web_exporter import WebPortalExporter
@@ -179,6 +180,11 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
         questions.append("🔗 Trae enlace externo oculto; si activas «🏷 Agregar origen» también se incluirá.")
 
     media_info: list[str] = []
+    age_label, is_old = describe_source_age(draft.source_published_at, draft.created_at)
+    if is_old:
+        questions.append(f"⏳ Nota antigua ({age_label}). Verifica si sigue vigente antes de publicar.")
+    else:
+        media_info.append(f"🕒 {age_label}")
     if video_count > 0:
         media_info.append("🎬 Video a publicar en FB y web: 1")
     elif image_count > 1:
