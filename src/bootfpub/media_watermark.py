@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter
@@ -69,6 +70,11 @@ def stamp_watermark(
         return target
 
     try:
+        orig_backup = target.parent / ".originals" / target.name
+        if not orig_backup.is_file():
+            orig_backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, orig_backup)
+
         with Image.open(target) as base_raw:
             base = base_raw.convert("RGBA")
             bw, bh = base.size
@@ -102,3 +108,36 @@ def stamp_watermark_paths(
     if not enabled:
         return paths
     return [str(stamp_watermark(p, logo_path=logo_path)) for p in paths]
+
+
+def crop_image_top(
+    image_path: str | Path,
+    keep_top_fraction: float = 0.72,
+    *,
+    watermark_enabled: bool = True,
+    logo_path: Path = DEFAULT_LOGO_PATH,
+) -> Path:
+    """Recorta la franja inferior (logos/banners) desde la copia limpia y re-estampa el sello."""
+    target = Path(image_path)
+    if not target.is_file() or target.suffix.lower() not in _IMAGE_EXTENSIONS:
+        return target
+
+    orig_backup = target.parent / ".originals" / target.name
+    source_file = orig_backup if orig_backup.is_file() else target
+    fraction = max(0.35, min(0.95, keep_top_fraction))
+
+    with Image.open(source_file) as raw:
+        rgb = raw.convert("RGB")
+        w, h = rgb.size
+        crop_h = max(120, int(h * fraction))
+        cropped = rgb.crop((0, 0, w, min(h, crop_h)))
+        if target.suffix.lower() == ".png":
+            cropped.save(target, format="PNG")
+        else:
+            cropped.save(target, format="JPEG", quality=92)
+        orig_backup.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, orig_backup)
+
+    if watermark_enabled:
+        stamp_watermark(target, logo_path=logo_path)
+    return target

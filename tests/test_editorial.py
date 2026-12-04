@@ -225,3 +225,34 @@ def test_institutional_source_attribution_and_clean_splits() -> None:
     )
     assert "el Gobierno de Tuxpan Nayarit" in with_origin
     assert "ℹ️ Vía: Gobierno de Tuxpan Nayarit" in with_origin
+
+
+def test_tags_at_bottom_skips_standalone_oficial_and_crops_cleanly(tmp_path: Path) -> None:
+    from PIL import Image
+    from bootfpub.media_watermark import crop_image_top
+
+    body = (
+        "OFICIAL\n"
+        "CARAVANA COCA-COLA EN TEPIC\n"
+        "La Caravana Coca-Cola recorrerá las principales avenidas de la capital nayarita."
+    )
+    formatted = format_editorial_post(
+        title=None,
+        body=body,
+        category=PostCategory.CULTURA,
+        source_name="Facebook",
+        seed="caravana-92",
+    )
+    lines = [ln for ln in formatted.splitlines() if ln.strip()]
+    assert lines[0] == "CARAVANA COCA-COLA EN TEPIC"
+    assert "AGENDA CULTURAL | OFICIAL" not in formatted
+    assert "Lo que debes conocer" not in formatted
+    assert "🎭 #Cultura" in lines[-2]
+
+    collage = tmp_path / "collage.jpg"
+    Image.new("RGB", (500, 500), (20, 40, 60)).save(collage, format="JPEG")
+    stamp_watermark(collage)
+    assert (tmp_path / ".originals" / "collage.jpg").is_file()
+    crop_image_top(collage, keep_top_fraction=0.50, watermark_enabled=True)
+    with Image.open(collage) as cropped:
+        assert cropped.size == (500, 250)

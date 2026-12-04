@@ -35,6 +35,7 @@ from bootfpub.extractors.web_article import (
     is_facebook_url,
     make_external_id,
 )
+from bootfpub.media_watermark import crop_image_top, stamp_watermark
 from bootfpub.models import (
     CATEGORY_LABELS,
     DraftPost,
@@ -116,6 +117,17 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
             else f"🖼 Solo 1 foto (lleva {fb_count})"
         )
         rows.append([InlineKeyboardButton(photo_btn_label, callback_data=f"photos:{draft.id}")])
+    if image_count >= 1:
+        rows.append([
+            InlineKeyboardButton("✂️ Recortar abajo", callback_data=f"cropb:{draft.id}"),
+            InlineKeyboardButton("🖼 Mitad superior", callback_data=f"cropt:{draft.id}"),
+        ])
+        rows.append([
+            InlineKeyboardButton("📷 Cambiar foto", callback_data=f"chpic:{draft.id}"),
+            InlineKeyboardButton("🗑 Quitar foto", callback_data=f"nopic:{draft.id}"),
+        ])
+    else:
+        rows.append([InlineKeyboardButton("📷 Agregar foto", callback_data=f"chpic:{draft.id}")])
     if draft.link_url:
         rows.append([InlineKeyboardButton("🔗 Ver nota original", url=draft.link_url)])
     return InlineKeyboardMarkup(rows)
@@ -598,6 +610,21 @@ class TelegramController:
         local_path = self.settings.downloads_path / f"tg_{msg.chat_id}_{msg.message_id}.jpg"
         await tg_file.download_to_drive(custom_path=str(local_path))
 
+        if is_admin and user:
+            edit_state = self.db.get_editing_state(user.id)
+            if edit_state and edit_state[1] == "photo":
+                target_draft_id = edit_state[0]
+                if self.settings.watermark_enabled:
+                    stamp_watermark(local_path)
+                updated = self.db.replace_draft_photo(target_draft_id, str(local_path))
+                self.db.clear_editing_draft(user.id)
+                if updated:
+                    await msg.reply_text(f"📷 Foto actualizada para borrador #{updated.id}.")
+                    await self.send_draft_preview(context.bot, msg.chat_id, updated)
+                else:
+                    await msg.reply_text("El borrador ya no existe.")
+                return
+
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
@@ -704,8 +731,14 @@ class TelegramController:
 
         # 1. Verificar si el administrador está editando un borrador existente
         if is_admin and user:
-            editing_draft_id = self.db.get_editing_draft_id(user.id)
-            if editing_draft_id is not None:
+            edit_state = self.db.get_editing_state(user.id)
+            if edit_state is not None:
+                editing_draft_id, edit_mode = edit_state
+                if edit_mode == "photo":
+                    await msg.reply_text(
+                        f"📷 Estoy esperando una foto nueva para el borrador #{editing_draft_id} (o envía /cancelar)."
+                    )
+                    return
                 updated = self.db.update_draft_caption(editing_draft_id, text)
                 self.db.clear_editing_draft(user.id)
                 if updated:
@@ -852,6 +885,45 @@ class TelegramController:
                     await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
                 elif query.message:
                     await query.edit_message_text(text=preview, reply_markup=keyboard)
+            return
+
+        if action in ("cropb", "cropt"):
+            first_img = next(
+                (Path(p) for p in draft.local_media_paths if Path(p).is_file() and Path(p).suffix.lower() not in _VIDEO_EXTENSIONS),
+                None,
+            )
+            if not first_img:
+                await query.answer("No hay imagen local para recortar", show_alert=True)
+                return
+            fraction = 0.72 if action == "cropb" else 0.50
+            crop_image_top(
+                first_img,
+                keep_top_fraction=fraction,
+                watermark_enabled=self.settings.watermark_enabled,
+            )
+            msg_label = "Franja inferior recortada (72%)" if action == "cropb" else "Mitad superior conservada (50%)"
+            await query.answer(msg_label)
+            if query.message:
+                await self.send_draft_preview(context.bot, query.message.chat_id, draft)
+            return
+
+        if action == "chpic":
+            assert user_id is not None
+            self.db.set_editing_draft(user_id, draft_id, mode="photo")
+            await query.answer("Envía la nueva foto")
+            if query.message:
+                await query.message.reply_text(
+                    f"📷 Envíame ahora la foto limpia para el borrador #{draft_id} (o /cancelar para salir)."
+                )
+            return
+
+        if action == "nopic":
+            updated = self.db.clear_draft_media(draft_id)
+            if updated:
+                await query.answer("Foto quitada")
+                await self._update_message_status(query, f"🖼 Foto quitada del borrador #{draft_id}. Enviando vista previa actualizada...")
+                if query.message:
+                    await self.send_draft_preview(context.bot, query.message.chat_id, updated)
             return
 
         if action == "cat" and len(parts) == 3:

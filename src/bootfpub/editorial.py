@@ -500,24 +500,67 @@ def _with_spanish_article(entity_name: str) -> str:
     return f"el {entity_name}"
 
 
+_CATEGORY_TAGS: dict[PostCategory, str] = {
+    PostCategory.NOTICIA: "📰 #Noticias",
+    PostCategory.LEYENDA: "📜 #LeyendasEHistorias",
+    PostCategory.DEPORTES: "⚽ #Deportes",
+    PostCategory.SUCESO: "🚨 #Sucesos",
+    PostCategory.NACIONAL: "🇲🇽 #Nacional",
+    PostCategory.CULTURA: "🎭 #Cultura",
+    PostCategory.COMUNIDAD: "📣 #LaAudienciaZumba",
+}
+
+_STANDALONE_PREFIX_LABELS = {
+    "oficial",
+    "aviso",
+    "importante",
+    "comunicado",
+    "nota",
+    "urgente",
+    "atención",
+    "atencion",
+    "última hora",
+    "ultima hora",
+    "de última hora",
+    "de ultima hora",
+    "boletín",
+    "boletin",
+    "envivo",
+    "en vivo",
+}
+
+
+def _is_standalone_label_line(line: str) -> bool:
+    cleaned = re.sub(r"[^\wÁÉÍÓÚáéíóúÑñ\s]", "", line).strip().lower()
+    if not cleaned:
+        return True
+    return cleaned in _STANDALONE_PREFIX_LABELS
+
+
 def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
     """Extrae un titular conciso y el cuerpo restante para redacción propia."""
     if title:
-        if body.lower().startswith(title.lower()):
-            trimmed = body[len(title) :].lstrip(" .:-–—\n")
-            return title, trimmed
-        return title, body
+        clean_t = title.strip()
+        if not _is_standalone_label_line(clean_t):
+            if body.lower().startswith(clean_t.lower()):
+                trimmed = body[len(clean_t) :].lstrip(" .:-–—\n")
+                return clean_t, trimmed
+            return clean_t, body
 
     if not body:
         return "", ""
 
     parts = [p.strip() for p in body.split("\n") if p.strip()]
+    while len(parts) >= 2 and _is_standalone_label_line(parts[0]):
+        parts = parts[1:]
+
+    normalized_body = "\n".join(parts)
     if len(parts) >= 2 and len(parts[0]) <= 125:
         return parts[0].rstrip(". "), "\n\n".join(parts[1:])
 
     sentence_match = re.match(
         rf"^(.{{25,120}}?{_ABBREV_BOUNDARY})[.!?](?:\s+(.+))?$",
-        body,
+        normalized_body,
         re.DOTALL,
     )
     if sentence_match:
@@ -525,14 +568,14 @@ def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
         rest = (sentence_match.group(2) or "").strip()
         return headline, rest
 
-    if len(body) > 100:
-        cut = body[:95].rsplit(" ", 1)[0].rstrip(" ,;:-")
-        return f"{cut}...", body
+    if len(normalized_body) > 100:
+        cut = normalized_body[:95].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{cut}...", normalized_body
 
-    return body, ""
+    return normalized_body, ""
 
 
-def _restructure_paragraphs(body: str, lead_in: str) -> str:
+def _restructure_paragraphs(body: str, lead_in: str = "") -> str:
     """Reorganiza el cuerpo en párrafos claros sin cortar abreviaturas ni palabras a la mitad."""
     if not body:
         return ""
@@ -554,7 +597,9 @@ def _restructure_paragraphs(body: str, lead_in: str) -> str:
             formatted = clipped[: last_period + 1].strip()
         else:
             formatted = f"{clipped.rsplit(' ', 1)[0].rstrip()}..."
-    return f"{lead_in}\n{formatted}".strip()
+    if lead_in.strip():
+        return f"{lead_in.strip()}\n{formatted}".strip()
+    return formatted.strip()
 
 
 async def rewrite_with_gemini(
@@ -629,8 +674,7 @@ def format_editorial_post(
         clean_body = _convert_institutional_voice(clean_body)
 
     headline, body_rest = _split_headline_and_body(clean_title, clean_body)
-    opener = _pick_variant(_OPENERS.get(effective_cat, _OPENERS[PostCategory.NOTICIA]), f"op:{seed}")
-    lead_in = _pick_variant(_LEAD_INS.get(effective_cat, _LEAD_INS[PostCategory.NOTICIA]), f"ld:{seed}")
+    lead_in = ""
     if include_attribution and institutional:
         clean_source = source_name.strip()
         if clean_source.lower() not in f"{headline} {body_rest[:160]}".lower():
@@ -643,18 +687,17 @@ def format_editorial_post(
                 f"inst:{seed}",
             )
     closer = _pick_variant(_CLOSERS.get(effective_cat, _CLOSERS[PostCategory.NOTICIA]), f"cl:{seed}")
+    category_tag = _CATEGORY_TAGS.get(effective_cat, "📰 #Noticias")
 
     blocks: list[str] = []
     if headline:
-        blocks.append(f"{opener} {headline}")
-    else:
-        blocks.append(opener.rstrip(" |"))
+        blocks.append(headline)
 
     if body_rest:
         blocks.append(_restructure_paragraphs(body_rest, lead_in))
 
-    footer_lines: list[str] = [closer]
-    if include_attribution and source_name and source_name.lower() not in ("telegram", "zumbido informativo"):
+    footer_lines: list[str] = [closer, category_tag]
+    if include_attribution and source_name and source_name.lower() not in ("telegram", "facebook", "zumbido informativo"):
         footer_lines.append(f"ℹ️ Vía: {source_name}")
     if slogan.strip():
         footer_lines.append(slogan.strip())

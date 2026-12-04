@@ -370,15 +370,34 @@ async def _extract_single_post_from_container(
                 return null;
             }
 
-            // Nombre de la página desde el título de la pestaña si existe
+            const bodyText = textChunks.join('\\n\\n').trim();
+            // Intentar detectar autor/página real desde el encabezado del post antes de usar docTitle
             let pageName = 'Facebook';
-            const titleParts = docTitle.replace(/\\s*[|\\-]\\s*Facebook.*$/i, '').split(' - ');
-            if (titleParts.length >= 2) {
-                pageName = titleParts[titleParts.length - 1].trim() || 'Facebook';
+            for (const headerEl of root.querySelectorAll('h2, h3, [data-ad-rendering-role="profile_name"]')) {
+                if (isCommentArticle(headerEl)) continue;
+                const cand = (headerEl.innerText || '').split('\\n')[0].trim();
+                if (cand && cand.length >= 3 && cand.length <= 70 && !cand.includes('...')) {
+                    pageName = cand;
+                    break;
+                }
+            }
+            if (pageName === 'Facebook') {
+                const titleParts = docTitle.replace(/\\s*[|\\-]\\s*Facebook.*$/i, '').split(' - ');
+                if (titleParts.length >= 2) {
+                    const cand = titleParts[titleParts.length - 1].trim();
+                    if (
+                        cand &&
+                        cand.length <= 60 &&
+                        !cand.endsWith('...') &&
+                        !bodyText.toLowerCase().startsWith(cand.slice(0, 15).toLowerCase())
+                    ) {
+                        pageName = cand;
+                    }
+                }
             }
 
             return {
-                body: textChunks.join('\\n\\n').trim(),
+                body: bodyText,
                 externalLink,
                 images: images.slice(0, 10),
                 pageName,

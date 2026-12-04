@@ -88,6 +88,7 @@ class Database:
             CREATE TABLE IF NOT EXISTS user_edit_state (
                 user_id INTEGER PRIMARY KEY,
                 draft_id INTEGER NOT NULL REFERENCES drafts(id) ON DELETE CASCADE,
+                edit_mode TEXT NOT NULL DEFAULT 'text',
                 updated_at TEXT NOT NULL
             );
 
@@ -124,6 +125,7 @@ class Database:
         self._ensure_column("drafts", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "category_uncertain", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "single_photo_only", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("user_edit_state", "edit_mode", "TEXT NOT NULL DEFAULT 'text'")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
         if existing_filters == 0:
@@ -442,6 +444,30 @@ class Database:
         self._conn.commit()
         return self.get_draft(draft_id)
 
+    def replace_draft_photo(self, draft_id: int, new_local_path: str) -> DraftPost | None:
+        """Reemplaza las fotos del borrador por una nueva imagen limpia."""
+        draft = self.get_draft(draft_id)
+        if not draft:
+            return None
+        self._conn.execute(
+            "UPDATE drafts SET local_media_paths_json = ?, image_urls_json = '[]', single_photo_only = 0 WHERE id = ?",
+            (json.dumps([new_local_path]), draft_id),
+        )
+        self._conn.commit()
+        return self.get_draft(draft_id)
+
+    def clear_draft_media(self, draft_id: int) -> DraftPost | None:
+        """Quita las imágenes o videos del borrador para publicar solo texto o reemplazarlas."""
+        draft = self.get_draft(draft_id)
+        if not draft:
+            return None
+        self._conn.execute(
+            "UPDATE drafts SET local_media_paths_json = '[]', image_urls_json = '[]', single_photo_only = 0 WHERE id = ?",
+            (draft_id,),
+        )
+        self._conn.commit()
+        return self.get_draft(draft_id)
+
     def mark_draft_published(self, draft_id: int, fb_post_id: str) -> DraftPost | None:
         self._conn.execute(
             """
@@ -472,23 +498,33 @@ class Database:
 
     # --- Estado de edición en Telegram ---
 
-    def set_editing_draft(self, user_id: int, draft_id: int) -> None:
+    def set_editing_draft(self, user_id: int, draft_id: int, mode: str = "text") -> None:
         self._conn.execute(
             """
-            INSERT INTO user_edit_state (user_id, draft_id, updated_at)
-            VALUES (?, ?, ?)
-            ON CONFLICT(user_id) DO UPDATE SET draft_id = excluded.draft_id, updated_at = excluded.updated_at
+            INSERT INTO user_edit_state (user_id, draft_id, edit_mode, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                draft_id = excluded.draft_id,
+                edit_mode = excluded.edit_mode,
+                updated_at = excluded.updated_at
             """,
-            (user_id, draft_id, _utc_now_iso()),
+            (user_id, draft_id, mode, _utc_now_iso()),
         )
         self._conn.commit()
 
-    def get_editing_draft_id(self, user_id: int) -> int | None:
+    def get_editing_state(self, user_id: int) -> tuple[int, str] | None:
         row = self._conn.execute(
-            "SELECT draft_id FROM user_edit_state WHERE user_id = ?",
+            "SELECT draft_id, edit_mode FROM user_edit_state WHERE user_id = ?",
             (user_id,),
         ).fetchone()
-        return int(row["draft_id"]) if row else None
+        if not row:
+            return None
+        mode = str(row["edit_mode"]) if "edit_mode" in row.keys() and row["edit_mode"] else "text"
+        return int(row["draft_id"]), mode
+
+    def get_editing_draft_id(self, user_id: int) -> int | None:
+        state = self.get_editing_state(user_id)
+        return state[0] if state else None
 
     def clear_editing_draft(self, user_id: int) -> None:
         self._conn.execute("DELETE FROM user_edit_state WHERE user_id = ?", (user_id,))

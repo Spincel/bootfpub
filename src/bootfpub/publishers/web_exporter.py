@@ -55,6 +55,8 @@ def _extract_article_structure(draft: DraftPost, slogan: str) -> tuple[str, str,
             continue
         if line.startswith("ℹ️ Vía:"):
             continue
+        if re.match(r"^[^\w\n]{0,4}#[A-Za-zÁÉÍÓÚáéíóúÑñ0-9_]+$", line):
+            continue
         if any(
             marker in line
             for marker in (
