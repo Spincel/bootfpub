@@ -260,12 +260,25 @@ async def fetch_facebook_page_posts(
             await browser.close()
 
 
-async def _pick_best_article_index(page: Page, final_url: str, doc_title: str) -> int:
-    """Elige el índice del [role='article'] que corresponde al post principal de la URL."""
-    best_idx = await page.evaluate(
+async def _extract_single_post_from_container(
+    page: Page,
+    final_url: str,
+    doc_title: str,
+    downloads_dir: Path,
+) -> ExtractedContent | None:
+    """Extrae el post principal de una página de permalink/share ignorando comentarios."""
+    data = await page.evaluate(
         """({ finalUrl, docTitle }) => {
-            const articles = [...document.querySelectorAll('[role="article"]')];
-            if (!articles.length) return -1;
+            const isCommentArticle = (el) => {
+                const art = el.closest('[role="article"]');
+                if (!art) return false;
+                const label = (art.getAttribute('aria-label') || '').toLowerCase();
+                if (label.includes('comentario') || label.includes('comment')) return true;
+                for (const a of art.querySelectorAll('a[href]')) {
+                    if ((a.href || '').includes('comment_id=')) return true;
+                }
+                return false;
+            };
 
             const cleanTitle = docTitle
                 .replace(/^\\(\\d+\\+?\\)\\s*/, '')
@@ -275,50 +288,125 @@ async def _pick_best_article_index(page: Page, final_url: str, doc_title: str) -
                 .trim()
                 .toLowerCase();
 
-            // Extraer identificador clave de la URL (pfbid... o número largo)
-            const idMatch = finalUrl.match(/(pfbid[0-9A-Za-z]+|\\d{10,})/);
-            const targetId = idMatch ? idMatch[1] : '';
+            // Elegir contenedor raíz: dialog que tenga mensaje o imagen del post, si no main
+            const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+            let root = dialogs.find((d) =>
+                d.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]')
+            ) || dialogs.find((d) => {
+                const txt = (d.innerText || '').toLowerCase();
+                return cleanTitle.length >= 10 && txt.includes(cleanTitle.slice(0, 20));
+            }) || document.querySelector('[role="main"]') || document.body;
 
-            let bestScore = -1;
-            let bestIndex = 0;
-
-            articles.forEach((el, idx) => {
-                let score = 0;
-                const msgEl = el.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
-                const msgText = (msgEl?.innerText || el.innerText || '').trim();
-                if (msgEl) score += 20;
-                if (msgText.length >= 30) score += 10;
-
-                // Si el texto del post coincide con el inicio del <title> de la pestaña
-                if (cleanTitle.length >= 12 && msgText.toLowerCase().includes(cleanTitle.slice(0, 24))) {
-                    score += 100;
+            // Expandir "Ver más" fuera de comentarios
+            for (const btn of root.querySelectorAll('[role="button"]')) {
+                if (isCommentArticle(btn)) continue;
+                const label = (btn.innerText || '').trim().toLowerCase();
+                if (label.length <= 24 && (label === 'ver más' || label === 'see more' || label.endsWith('ver más'))) {
+                    try { btn.click(); } catch (_) {}
                 }
+            }
 
-                // Si algún enlace interno coincide con el ID/pfbid de la URL final
-                if (targetId) {
-                    for (const a of el.querySelectorAll('a[href]')) {
-                        if ((a.href || '').includes(targetId)) {
-                            score += 80;
-                            break;
-                        }
+            const msgNodes = [...root.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]')]
+                .filter((n) => !isCommentArticle(n));
+
+            const textChunks = [];
+            const seen = new Set();
+            for (const node of msgNodes) {
+                const txt = (node.innerText || '').trim();
+                const lower = txt.toLowerCase();
+                if (
+                    lower.includes('mostrarme tu apoyo al enviarme estrellas') ||
+                    lower.includes('send stars') ||
+                    lower.includes('estrellas me ayudan a tener tu apoyo')
+                ) {
+                    continue;
+                }
+                if (txt.length >= 10 && !seen.has(txt)) {
+                    seen.add(txt);
+                    textChunks.push(txt);
+                }
+            }
+
+            // Si no había data-ad-preview, buscar texto largo fuera de comentarios
+            if (!textChunks.length) {
+                for (const node of root.querySelectorAll('div[dir="auto"]')) {
+                    if (isCommentArticle(node)) continue;
+                    const txt = (node.innerText || '').trim();
+                    if (txt.length >= 30 && !seen.has(txt)) {
+                        seen.add(txt);
+                        textChunks.push(txt);
                     }
                 }
+            }
 
-                // Preferir elementos dentro de dialog o main (no comentarios anidados)
-                if (!el.parentElement?.closest('[role="article"]')) score += 15;
-                if (el.closest('[role="dialog"]')) score += 10;
-
-                if (score > bestScore) {
-                    bestScore = score;
-                    bestIndex = idx;
+            const images = [];
+            for (const img of root.querySelectorAll('img[src]')) {
+                if (isCommentArticle(img)) continue;
+                const src = img.src || '';
+                const width = img.naturalWidth || img.width || 0;
+                const height = img.naturalHeight || img.height || 0;
+                if (
+                    src.startsWith('http') &&
+                    (src.includes('scontent') || src.includes('fbcdn')) &&
+                    width >= 250 &&
+                    height >= 200 &&
+                    !images.includes(src)
+                ) {
+                    images.push(src);
                 }
-            });
+            }
 
-            return bestIndex;
+            let externalLink = null;
+            for (const a of root.querySelectorAll('a[href]')) {
+                if (isCommentArticle(a)) continue;
+                const href = a.href || '';
+                if (href.startsWith('http') && !href.includes('facebook.com') && !href.includes('fb.com')) {
+                    externalLink = href;
+                    break;
+                }
+            }
+
+            if (!textChunks.length && !images.length && !externalLink) {
+                return null;
+            }
+
+            // Nombre de la página desde el título de la pestaña si existe
+            let pageName = 'Facebook';
+            const titleParts = docTitle.replace(/\\s*[|\\-]\\s*Facebook.*$/i, '').split(' - ');
+            if (titleParts.length >= 2) {
+                pageName = titleParts[titleParts.length - 1].trim() || 'Facebook';
+            }
+
+            return {
+                body: textChunks.join('\\n\\n').trim(),
+                externalLink,
+                images: images.slice(0, 4),
+                pageName,
+            };
         }""",
         {"finalUrl": final_url, "docTitle": doc_title},
     )
-    return int(best_idx)
+    if not data:
+        return None
+
+    body = str(data.get("body") or "").strip()
+    image_urls = list(data.get("images") or [])
+    external_link = data.get("externalLink")
+    external_id = make_external_id("fb", final_url)
+    short_hash = external_id.split(":", 1)[1][:10]
+    local_media = await _download_images(image_urls, downloads_dir, prefix=f"fb_{short_hash}")
+    clean_external = _unwrap_fb_redirect(external_link) if external_link else None
+
+    return ExtractedContent(
+        external_id=external_id,
+        source_name=str(data.get("pageName") or "Facebook"),
+        source_url=final_url,
+        title=None,
+        body=body,
+        link_url=clean_external or final_url,
+        image_urls=image_urls,
+        local_media_paths=local_media,
+    )
 
 
 async def extract_single_facebook_post(
@@ -352,20 +440,15 @@ async def extract_single_facebook_post(
 
             final_url = canonicalize_url(page.url)
             doc_title = await page.title()
-            best_idx = await _pick_best_article_index(page, final_url, doc_title)
 
-            if best_idx >= 0:
-                extracted = await _extract_article_element(
-                    page=page,
-                    article_index=best_idx,
-                    source_name="Facebook",
-                    page_url=final_url,
-                    downloads_dir=downloads_dir,
-                )
-                if extracted:
-                    if not extracted.source_url:
-                        extracted.source_url = final_url
-                    return extracted
+            extracted = await _extract_single_post_from_container(
+                page=page,
+                final_url=final_url,
+                doc_title=doc_title,
+                downloads_dir=downloads_dir,
+            )
+            if extracted:
+                return extracted
 
             # Fallback instantáneo sin timeouts de locator si no hay role=article válido
             meta = await page.evaluate(
