@@ -11,6 +11,7 @@ from bootfpub.editorial import (
     DEFAULT_SLOGAN,
     DEFAULT_WORD_FILTERS,
     detect_category,
+    detect_category_with_confidence,
     format_editorial_post,
 )
 from bootfpub.models import (
@@ -70,6 +71,7 @@ class Database:
                 raw_body TEXT NOT NULL DEFAULT '',
                 category TEXT NOT NULL DEFAULT 'noticia',
                 include_attribution INTEGER NOT NULL DEFAULT 0,
+                category_uncertain INTEGER NOT NULL DEFAULT 0,
                 caption TEXT NOT NULL,
                 link_url TEXT,
                 image_urls_json TEXT NOT NULL DEFAULT '[]',
@@ -107,6 +109,7 @@ class Database:
         self._ensure_column("drafts", "raw_body", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column("drafts", "category", "TEXT NOT NULL DEFAULT 'noticia'")
         self._ensure_column("drafts", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("drafts", "category_uncertain", "INTEGER NOT NULL DEFAULT 0")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
         if existing_filters == 0:
@@ -285,8 +288,10 @@ class Database:
     ) -> DraftPost:
         """Crea un borrador aplicando enfoque por categoría, estilo propio y filtro de palabras."""
         chosen_cat = category or content.category or PostCategory.AUTO
+        uncertain = False
         if chosen_cat == PostCategory.AUTO:
-            chosen_cat = detect_category(content.title, content.body)
+            chosen_cat, confident = detect_category_with_confidence(content.title, content.body)
+            uncertain = not confident
 
         filters = self.list_word_filters(only_enabled=True)
         if custom_caption is not None:
@@ -315,10 +320,10 @@ class Database:
             """
             INSERT INTO drafts (
                 source_id, external_id, source_name, source_url, title, raw_body, category,
-                include_attribution, caption, link_url, image_urls_json, local_media_paths_json,
+                include_attribution, category_uncertain, caption, link_url, image_urls_json, local_media_paths_json,
                 status, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -329,6 +334,7 @@ class Database:
                 content.body,
                 chosen_cat.value,
                 int(include_attribution),
+                int(uncertain),
                 caption,
                 content.link_url,
                 json.dumps(content.image_urls),
@@ -403,7 +409,7 @@ class Database:
             seed=draft.external_id,
         )
         self._conn.execute(
-            "UPDATE drafts SET category = ?, include_attribution = ?, caption = ? WHERE id = ?",
+            "UPDATE drafts SET category = ?, include_attribution = ?, category_uncertain = 0, caption = ? WHERE id = ?",
             (effective_cat.value, int(use_attribution), new_caption, draft_id),
         )
         self._conn.commit()
@@ -500,6 +506,7 @@ class Database:
             raw_body=str(row["raw_body"]) if "raw_body" in row.keys() else "",
             category=cat,
             include_attribution=bool(row["include_attribution"]) if "include_attribution" in row.keys() else False,
+            category_uncertain=bool(row["category_uncertain"]) if "category_uncertain" in row.keys() else False,
             caption=str(row["caption"]),
             link_url=row["link_url"],
             image_urls=json.loads(row["image_urls_json"]),

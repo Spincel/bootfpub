@@ -12,6 +12,7 @@ from bootfpub.editorial import (
     apply_word_filter,
     clean_source_noise,
     detect_category,
+    detect_category_with_confidence,
     format_editorial_post,
 )
 from bootfpub.extractors.source_discovery import discover_source_from_url
@@ -25,6 +26,9 @@ def test_detect_category_and_word_filter() -> None:
     assert detect_category("La leyenda del callejón en Santiago", "Cuentan los abuelos del fantasma.") == PostCategory.LEYENDA
     assert detect_category("Victoria en el estadio", "Gol al minuto 89 en la jornada de Liga MX.") == PostCategory.DEPORTES
     assert detect_category("Operativo de la Fiscalía", "Reportan balacera y detenido tras choque.") == PostCategory.SUCESO
+    cat_uncertain, confident = detect_category_with_confidence(None, "Texto muy general sin pistas claras.")
+    assert cat_uncertain == PostCategory.NOTICIA
+    assert confident is False
 
     filtered = apply_word_filter(
         "Intentaron matar a la víctima; el asesinato conmocionó, no la matemática.",

@@ -110,6 +110,7 @@ class DraftPost:
     category: PostCategory = PostCategory.NOTICIA
     raw_body: str = ""
     include_attribution: bool = False
+    category_uncertain: bool = False
     source_id: int | None = None
     telegram_chat_id: int | None = None
     telegram_message_id: int | None = None

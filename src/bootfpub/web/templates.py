@@ -544,6 +544,11 @@ def _render_draft_card(draft: DraftPost) -> str:
     }
     status_badge = badge_map[draft.status]
     cat_badge = f'<span class="badge badge-neutral">{escape(CATEGORY_LABELS.get(draft.category, draft.category.value))}</span>'
+    uncertain_badge = (
+        '<span class="badge badge-warn">❓ Categoría sin confirmar (elige enfoque)</span>'
+        if draft.category_uncertain and draft.status in (DraftStatus.PENDING, DraftStatus.FAILED)
+        else ""
+    )
     link_html = (
         f'<div><a class="url-link" href="{escape(draft.link_url)}" target="_blank" rel="noopener noreferrer">{escape(draft.link_url)}</a></div>'
         if draft.link_url
@@ -598,6 +603,7 @@ def _render_draft_card(draft: DraftPost) -> str:
         </div>
         <div class="badges">
           {cat_badge}
+          {uncertain_badge}
           {status_badge}
         </div>
       </div>

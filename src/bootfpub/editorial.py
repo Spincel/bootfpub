@@ -151,6 +151,27 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "imss",
         "sep ",
     ),
+    PostCategory.NOTICIA: (
+        "noticia",
+        "informó",
+        "informo",
+        "anunció",
+        "anuncio",
+        "comunicado",
+        "ayuntamiento",
+        "gobierno",
+        "congreso",
+        "gobernador",
+        "alcalde",
+        "presidenta",
+        "presidente",
+        "inauguró",
+        "programa",
+        "obra",
+        "obras",
+        "ciudadanía",
+        "reportan",
+    ),
 }
 
 _NOISE_PATTERNS = (
@@ -253,8 +274,8 @@ _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
 }
 
 
-def detect_category(title: str | None, body: str) -> PostCategory:
-    """Detecta la categoría más probable a partir del título y cuerpo."""
+def detect_category_with_confidence(title: str | None, body: str) -> tuple[PostCategory, bool]:
+    """Detecta la categoría más probable e indica si hubo coincidencia clara."""
     haystack = f"{title or ''} {body}".lower()
     scores: dict[PostCategory, int] = {}
     for category, keywords in _CATEGORY_KEYWORDS.items():
@@ -263,7 +284,7 @@ def detect_category(title: str | None, body: str) -> PostCategory:
             scores[category] = score
 
     if not scores:
-        return PostCategory.NOTICIA
+        return PostCategory.NOTICIA, False
 
     priority = [
         PostCategory.SUCESO,
@@ -271,12 +292,19 @@ def detect_category(title: str | None, body: str) -> PostCategory:
         PostCategory.DEPORTES,
         PostCategory.CULTURA,
         PostCategory.NACIONAL,
+        PostCategory.NOTICIA,
     ]
     best_score = max(scores.values())
     for cat in priority:
         if scores.get(cat) == best_score:
-            return cat
-    return PostCategory.NOTICIA
+            return cat, True
+    return PostCategory.NOTICIA, False
+
+
+def detect_category(title: str | None, body: str) -> PostCategory:
+    """Detecta la categoría más probable a partir del título y cuerpo."""
+    category, _ = detect_category_with_confidence(title, body)
+    return category
 
 
 def clean_source_noise(text: str) -> str:

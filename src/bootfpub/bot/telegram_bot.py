@@ -97,9 +97,15 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
     cat_label = CATEGORY_LABELS.get(draft.category, draft.category.value)
     header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Fuente: {draft.source_name}"
+    question_banner = (
+        "❓ No detecté con seguridad qué categoría es. "
+        "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional o Cultura) para re-redactarla antes de publicar."
+        if draft.category_uncertain
+        else ""
+    )
     media_info: list[str] = []
     if draft.local_media_paths:
-        media_info.append(f"🖼 Imágenes descargadas: {len(draft.local_media_paths)}")
+        media_info.append(f"📎 Archivos locales: {len(draft.local_media_paths)}")
     elif draft.image_urls:
         media_info.append(f"🖼 Imagen detectada: {draft.image_urls[0]}")
     if draft.link_url:
@@ -109,7 +115,10 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     if len(caption_preview) > 3000:
         caption_preview = f"{caption_preview[:2997]}..."
 
-    sections = [header, caption_preview]
+    sections = [header]
+    if question_banner:
+        sections.append(question_banner)
+    sections.append(caption_preview)
     if media_info:
         sections.append("\n".join(media_info))
     return "\n\n".join(sections)

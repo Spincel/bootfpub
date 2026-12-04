@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bootfpub.bot.telegram_bot import TelegramController
+from bootfpub.bot.telegram_bot import TelegramController, format_draft_preview
 from bootfpub.config import Settings
 from bootfpub.db import Database
 from bootfpub.extractors.fb_scraper import FacebookAuthRequiredError
@@ -192,6 +192,17 @@ async def test_telegram_redactar_command(tmp_path: Path) -> None:
     drafts = db.list_drafts(status=DraftStatus.PENDING)
     assert len(drafts) == 1
     assert drafts[0].category.value == "leyenda"
+    assert drafts[0].category_uncertain is False
     assert "Zumbido Informativo" in drafts[0].caption
     sent_bot.send_message.assert_awaited_once()
+
+    # Texto ambiguo sin palabras clave debe marcar category_uncertain y preguntar en la vista previa
+    msg_ambiguous = SimpleNamespace(chat_id=42, message_id=21, text="Algo interesante pasó hoy por la tarde", reply_text=AsyncMock())
+    await ctrl.handle_text_message(
+        SimpleNamespace(effective_user=SimpleNamespace(id=42), effective_message=msg_ambiguous),
+        context,
+    )
+    latest = db.list_drafts(status=DraftStatus.PENDING)[0]
+    assert latest.category_uncertain is True
+    assert "No detecté con seguridad qué categoría es" in format_draft_preview(latest, dry_run=False)
     db.close()
