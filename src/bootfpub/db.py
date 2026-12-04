@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bootfpub.editorial import (
+    DEFAULT_SLOGAN,
     DEFAULT_WORD_FILTERS,
     detect_category,
     format_editorial_post,
@@ -263,6 +264,7 @@ class Database:
         include_attribution: bool = True,
         custom_caption: str | None = None,
         category: PostCategory | None = None,
+        slogan: str = DEFAULT_SLOGAN,
     ) -> DraftPost:
         """Crea un borrador aplicando enfoque por categoría, estilo propio y filtro de palabras."""
         chosen_cat = category or content.category or PostCategory.AUTO
@@ -273,7 +275,10 @@ class Database:
         if custom_caption is not None:
             from bootfpub.editorial import apply_word_filter
 
-            caption = apply_word_filter(custom_caption, filters)
+            text_with_slogan = custom_caption.strip()
+            if slogan.strip() and slogan.strip() not in text_with_slogan:
+                text_with_slogan = f"{text_with_slogan}\n\n{slogan.strip()}".strip()
+            caption = apply_word_filter(text_with_slogan, filters)
         else:
             caption = format_editorial_post(
                 title=content.title,
@@ -284,6 +289,7 @@ class Database:
                 link_url=content.link_url,
                 filters=filters,
                 include_attribution=include_attribution,
+                slogan=slogan,
                 seed=content.external_id,
             )
 
@@ -357,6 +363,7 @@ class Database:
         draft_id: int,
         category: PostCategory,
         include_attribution: bool = True,
+        slogan: str = DEFAULT_SLOGAN,
     ) -> DraftPost | None:
         """Cambia la categoría del borrador y regenera la redacción con ese enfoque."""
         draft = self.get_draft(draft_id)
@@ -373,6 +380,7 @@ class Database:
             link_url=draft.link_url,
             filters=filters,
             include_attribution=include_attribution,
+            slogan=slogan,
             seed=draft.external_id,
         )
         self._conn.execute(

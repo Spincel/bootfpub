@@ -1,4 +1,4 @@
-"""Motor editorial: detección de enfoque, reescritura con estilo propio y filtro de palabras."""
+"""Motor editorial: detección de enfoque, rediseño con voz propia, sello final y filtro de palabras."""
 
 from __future__ import annotations
 
@@ -7,6 +7,8 @@ import re
 from collections.abc import Iterable
 
 from bootfpub.models import PostCategory, WordFilterRule
+
+DEFAULT_SLOGAN = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
 
 DEFAULT_WORD_FILTERS: list[tuple[str, str]] = [
     ("matar", "m4t4r"),
@@ -92,6 +94,7 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "accidente",
         "volcadura",
         "choque",
+        "impacta",
         "fiscalía",
         "fiscalia",
         "detenido",
@@ -151,68 +154,101 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
 }
 
 _NOISE_PATTERNS = (
+    re.compile(r"(?im)^.*mostrarme tu apoyo al enviarme estrellas.*$"),
+    re.compile(r"(?im)^.*las estrellas me ayudan a tener tu apoyo.*$"),
     re.compile(r"(?im)^\s*(?:dale like|síguenos|siguenos|comparte esta nota|suscríbete|suscribete|únete a nuestro).*$"),
     re.compile(r"(?im)\b(?:lee la nota completa aquí|más información en el link|mira el video completo)\s*:?\s*"),
     re.compile(r"(?im)^\s*(?:foto|crédito|imagen)\s*:\s*.*$"),
+    re.compile(r"(?im)(?:…|\.\.\.)?\s*(?:ver más|see more)\s*$"),
 )
+
+_LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
+    PostCategory.NOTICIA: (
+        "Esto es lo que se sabe hasta el momento:",
+        "Te compartimos los detalles clave de esta información:",
+        "En cobertura informativa:",
+    ),
+    PostCategory.LEYENDA: (
+        "Dicen quienes conocen esta historia que:",
+        "Rescatamos este relato que forma parte de la memoria popular:",
+        "Entre los pasajes más comentados de la región:",
+    ),
+    PostCategory.DEPORTES: (
+        "Así se vivió la actividad deportiva:",
+        "Lo más destacado en el terreno de juego:",
+        "Resumen de la jornada:",
+    ),
+    PostCategory.SUCESO: (
+        "De acuerdo con reportes preliminares de la zona:",
+        "Información en desarrollo sobre este hecho:",
+        "Esto reportan ciudadanos y cuerpos de auxilio:",
+    ),
+    PostCategory.NACIONAL: (
+        "En el panorama de México:",
+        "Puntos principales de esta información nacional:",
+    ),
+    PostCategory.CULTURA: (
+        "Así se vive la agenda cultural y tradicional:",
+        "Conoce los detalles de esta actividad:",
+    ),
+}
 
 _OPENERS: dict[PostCategory, tuple[str, ...]] = {
     PostCategory.NOTICIA: (
-        "📰 Al momento |",
-        "📡 Zumbido Informativo |",
-        "🗞️ En la mira |",
-        "📌 Lo más relevante |",
+        "📰 AL MOMENTO |",
+        "📡 ZUMBIDO INFORMATIVO |",
+        "🗞️ EN LA MIRA |",
+        "📌 LO RELEVANTE |",
     ),
     PostCategory.LEYENDA: (
-        "📜 Relatos y Leyendas |",
-        "🕯️ Crónica Popular |",
-        "✨ Memoria e Historia |",
+        "📜 RELATOS Y LEYENDAS |",
+        "🕯️ CRÓNICA POPULAR |",
+        "✨ MEMORIA E HISTORIA |",
     ),
     PostCategory.DEPORTES: (
-        "⚽ Zona Deportiva |",
-        "🏆 Marcador y Deporte |",
-        "🔥 Pasión en la Cancha |",
+        "⚽ ZONA DEPORTIVA |",
+        "🏆 MARCADOR Y DEPORTE |",
+        "🔥 PASIÓN EN LA CANCHA |",
     ),
     PostCategory.SUCESO: (
-        "🚨 Reporte y Sucesos |",
-        "⚠️ Atención Regional |",
-        "📢 Último Reporte |",
+        "🚨 REPORTE Y SUCESOS |",
+        "⚠️ ATENCIÓN REGIONAL |",
+        "📢 ÚLTIMO REPORTE |",
     ),
     PostCategory.NACIONAL: (
-        "🇲🇽 Panorama Nacional |",
-        "🗞️ En todo México |",
-        "📡 Actualidad del País |",
+        "🇲🇽 PANORAMA NACIONAL |",
+        "🗞️ DESDE MÉXICO |",
+        "📡 ACTUALIDAD DEL PAÍS |",
     ),
     PostCategory.CULTURA: (
-        "🎭 Cultura y Tradición |",
-        "🎨 Identidad y Arte |",
+        "🎭 CULTURA Y TRADICIÓN |",
+        "🎨 IDENTIDAD Y ARTE |",
     ),
 }
 
 _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
     PostCategory.NOTICIA: (
         "💬 ¿Qué opinas sobre esto? Te leemos en los comentarios.",
-        "📲 Mantente al día con Zumbido Informativo.",
         "🔔 Sigue nuestra cobertura de Nayarit y México.",
     ),
     PostCategory.LEYENDA: (
-        "💬 ¿Ya conocías esta historia? Cuéntanos qué te contaron tus abuelos.",
-        "🕰️ Relatos que siguen zumbando de generación en generación.",
+        "💬 ¿Ya conocías esta historia? Cuéntanos qué versión te contaron.",
+        "🕰️ Relatos que siguen vivos de generación en generación.",
     ),
     PostCategory.DEPORTES: (
         "📣 ¿Cómo viste este resultado? Deja tu comentario.",
-        "⚡ Toda la actividad deportiva aquí en Zumbido Informativo.",
+        "⚡ Toda la actividad deportiva en nuestra página.",
     ),
     PostCategory.SUCESO: (
         "🛡️ Toma precauciones y mantente atento a los avisos oficiales.",
-        "📍 Seguimos informando lo que ocurre en la región.",
+        "📍 Seguimos atentos a lo que ocurre en la región.",
     ),
     PostCategory.NACIONAL: (
         "💬 Comparte tu punto de vista sobre este tema nacional.",
-        "📲 Más noticias de México y Nayarit en Zumbido Informativo.",
+        "📲 Más noticias relevantes del país aquí.",
     ),
     PostCategory.CULTURA: (
-        "✨ Difundamos nuestras tradiciones y talento local.",
+        "✨ Difundamos nuestras tradiciones y talento.",
         "💬 ¿Has asistido o te gustaría ir? Cuéntanos.",
     ),
 }
@@ -230,7 +266,6 @@ def detect_category(title: str | None, body: str) -> PostCategory:
     if not scores:
         return PostCategory.NOTICIA
 
-    # Prioridad en empate: suceso > leyenda > deportes > cultura > nacional
     priority = [
         PostCategory.SUCESO,
         PostCategory.LEYENDA,
@@ -246,11 +281,11 @@ def detect_category(title: str | None, body: str) -> PostCategory:
 
 
 def clean_source_noise(text: str) -> str:
-    """Limpia muletillas promocionales y espacios redundantes del texto original."""
+    """Limpia muletillas promocionales, avisos de estrellas y 'Ver más' de Facebook."""
     cleaned = text.strip()
     for pattern in _NOISE_PATTERNS:
         cleaned = pattern.sub("", cleaned)
-    # Normalizar líneas vacías múltiples
+
     lines = [line.strip() for line in cleaned.splitlines()]
     compact_lines: list[str] = []
     for line in lines:
@@ -288,6 +323,56 @@ def _pick_variant(options: tuple[str, ...], seed: str) -> str:
     return options[digest % len(options)]
 
 
+def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
+    """Si no hay título explícito, extrae una entrada titular limpia de la primera frase."""
+    if title:
+        if body.lower().startswith(title.lower()):
+            trimmed = body[len(title) :].lstrip(" .:-–—\n")
+            return title, trimmed
+        return title, body
+
+    if not body:
+        return "", ""
+
+    # Separar por salto de línea o primer punto si el cuerpo tiene varias frases
+    parts = [p.strip() for p in body.split("\n") if p.strip()]
+    if len(parts) >= 2 and len(parts[0]) <= 140:
+        return parts[0].rstrip(". "), "\n\n".join(parts[1:])
+
+    sentence_match = re.match(r"^(.{25,130}?)[.!?](?:\s+(.+))?$", body, re.DOTALL)
+    if sentence_match:
+        headline = sentence_match.group(1).strip()
+        rest = (sentence_match.group(2) or "").strip()
+        return headline, rest
+
+    if len(body) > 110:
+        cut = body[:105].rsplit(" ", 1)[0].strip()
+        return f"{cut}...", body
+
+    return body, ""
+
+
+def _restructure_paragraphs(body: str, lead_in: str) -> str:
+    """Reorganiza el cuerpo en párrafos cortos con entrada editorial propia."""
+    if not body:
+        return ""
+    raw_paras = [p.strip() for p in re.split(r"\n{2,}", body) if p.strip()]
+    if len(raw_paras) == 1 and len(raw_paras[0]) > 220:
+        # Dividir un bloque largo en dos párrafos para facilitar la lectura en móvil
+        sentences = re.split(r"(?<=[.!?])\s+", raw_paras[0])
+        if len(sentences) >= 3:
+            mid = len(sentences) // 2
+            raw_paras = [
+                " ".join(sentences[:mid]).strip(),
+                " ".join(sentences[mid:]).strip(),
+            ]
+
+    formatted = "\n\n".join(raw_paras)
+    if len(formatted) > 850:
+        formatted = f"{formatted[:847].rstrip()}..."
+    return f"{lead_in}\n{formatted}".strip()
+
+
 def format_editorial_post(
     *,
     title: str | None,
@@ -298,38 +383,34 @@ def format_editorial_post(
     link_url: str | None = None,
     filters: Iterable[WordFilterRule | tuple[str, str]] = (),
     include_attribution: bool = True,
+    slogan: str = DEFAULT_SLOGAN,
     seed: str = "default",
 ) -> str:
-    """Redacta la publicación con voz propia según categoría y aplica el filtro de palabras."""
+    """Rediseña la publicación con voz propia según categoría, aplica filtro y agrega sello final."""
     effective_cat = category if category != PostCategory.AUTO else detect_category(title, body)
     clean_title = clean_source_noise(title or "")
     clean_body = clean_source_noise(body or "")
 
-    # Si el título se repite literalmente al inicio del cuerpo, evitar duplicarlo
-    if clean_title and clean_body.lower().startswith(clean_title.lower()):
-        clean_body = clean_body[len(clean_title) :].lstrip(" .:-–—\n")
-
+    headline, body_rest = _split_headline_and_body(clean_title, clean_body)
     opener = _pick_variant(_OPENERS.get(effective_cat, _OPENERS[PostCategory.NOTICIA]), f"op:{seed}")
+    lead_in = _pick_variant(_LEAD_INS.get(effective_cat, _LEAD_INS[PostCategory.NOTICIA]), f"ld:{seed}")
     closer = _pick_variant(_CLOSERS.get(effective_cat, _CLOSERS[PostCategory.NOTICIA]), f"cl:{seed}")
 
     blocks: list[str] = []
-    if clean_title:
-        blocks.append(f"{opener} {clean_title}")
+    if headline:
+        blocks.append(f"{opener} {headline}")
     else:
         blocks.append(opener.rstrip(" |"))
 
-    if clean_body:
-        if len(clean_body) > 900:
-            clean_body = f"{clean_body[:897].rstrip()}..."
-        blocks.append(clean_body)
+    if body_rest:
+        blocks.append(_restructure_paragraphs(body_rest, lead_in))
 
-    footer_parts: list[str] = [closer]
+    footer_lines: list[str] = [closer]
     if include_attribution and source_name and source_name.lower() != "telegram":
-        via = f"ℹ️ Vía: {source_name}"
-        if source_url and source_url != link_url and "facebook.com" in source_url:
-            via = f"{via}"
-        footer_parts.append(via)
+        footer_lines.append(f"ℹ️ Vía: {source_name}")
+    if slogan.strip():
+        footer_lines.append(slogan.strip())
 
-    blocks.append("\n".join(footer_parts))
+    blocks.append("\n".join(footer_lines))
     draft_text = "\n\n".join(part for part in blocks if part.strip()).strip()
     return apply_word_filter(draft_text, filters)

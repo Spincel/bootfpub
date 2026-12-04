@@ -418,6 +418,7 @@ class TelegramController:
             content=content,
             include_attribution=False,
             custom_caption=caption_text,
+            slogan=self.settings.page_slogan,
         )
         await self.send_draft_preview(context.bot, msg.chat_id, draft)
 
@@ -476,6 +477,7 @@ class TelegramController:
                 content=content,
                 include_attribution=self.settings.include_source_attribution,
                 custom_caption=custom_caption,
+                slogan=self.settings.page_slogan,
             )
             await wait_msg.delete()
             await self.send_draft_preview(context.bot, msg.chat_id, draft)
@@ -491,6 +493,7 @@ class TelegramController:
             content=content,
             include_attribution=False,
             custom_caption=text,
+            slogan=self.settings.page_slogan,
         )
         await self.send_draft_preview(context.bot, msg.chat_id, draft)
 
@@ -533,6 +536,7 @@ class TelegramController:
                 draft_id,
                 new_cat,
                 include_attribution=self.settings.include_source_attribution,
+                slogan=self.settings.page_slogan,
             )
             if updated:
                 await query.answer(f"Enfoque cambiado a {CATEGORY_LABELS.get(new_cat, new_cat.value)}")
@@ -622,7 +626,14 @@ def build_application(
         monitor=monitor,
     )
 
-    app = Application.builder().token(settings.telegram_bot_token).build()
+    app = (
+        Application.builder()
+        .token(settings.telegram_bot_token)
+        .read_timeout(30)
+        .write_timeout(30)
+        .connect_timeout(15)
+        .build()
+    )
     app.bot_data["controller"] = controller
 
     app.add_handler(CommandHandler(["start", "help"], controller.cmd_start))

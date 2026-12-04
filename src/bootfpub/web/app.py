@@ -194,6 +194,7 @@ def create_web_app(
             draft_id,
             category,
             include_attribution=settings.include_source_attribution,
+            slogan=settings.page_slogan,
         )
         if not updated:
             return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")

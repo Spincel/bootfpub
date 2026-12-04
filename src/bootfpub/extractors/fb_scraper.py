@@ -92,7 +92,7 @@ async def _extract_article_element(
             // Expandir "Ver más" si existe dentro del post
             for (const btn of el.querySelectorAll('[role="button"]')) {
                 const label = (btn.innerText || '').trim().toLowerCase();
-                if (label === 'ver más' || label === 'see more') {
+                if (label.length <= 24 && (label === 'ver más' || label === 'see more' || label.endsWith('ver más'))) {
                     try { btn.click(); } catch (_) {}
                 }
             }
@@ -102,6 +102,14 @@ async def _extract_article_element(
             const seenText = new Set();
             for (const node of messageNodes) {
                 const txt = (node.innerText || '').trim();
+                const lower = txt.toLowerCase();
+                if (
+                    lower.includes('mostrarme tu apoyo al enviarme estrellas') ||
+                    lower.includes('send stars') ||
+                    lower.includes('estrellas me ayudan a tener tu apoyo')
+                ) {
+                    continue;
+                }
                 if (txt.length >= 20 && !seenText.has(txt)) {
                     seenText.add(txt);
                     textChunks.push(txt);

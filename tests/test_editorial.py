@@ -37,21 +37,30 @@ def test_detect_category_and_word_filter() -> None:
 
 
 def test_editorial_rewrite_and_noise_cleanup() -> None:
-    raw = "Síguenos en nuestra página.\nDetienen a sujeto tras intentar matar a otro en Tepic.\nDale like"
+    raw = (
+        "Síguenos en nuestra página.\n"
+        "Detienen a sujeto tras intentar matar a otro en Tepic… Ver más\n"
+        "Ahora puedes mostrarme tu apoyo al enviarme estrellas. "
+        "Las estrellas me ayudan a tener tu apoyo para seguir en mi caminar.\n"
+        "Dale like"
+    )
     cleaned = clean_source_noise(raw)
     assert "Síguenos" not in cleaned
     assert "Dale like" not in cleaned
+    assert "estrellas" not in cleaned
+    assert "Ver más" not in cleaned
 
     formatted = format_editorial_post(
-        title="Operativo en Tepic",
-        body=raw,
+        title=None,
+        body="Vehículo Kia choca en avenida principal de Tepic. Autoridades acudieron al sitio tras el reporte ciudadano.",
         category=PostCategory.SUCESO,
         source_name="Medio Local",
         filters=DEFAULT_WORD_FILTERS,
         seed="item-1",
     )
-    assert "m4t4r" in formatted
+    assert "Vehículo Kia choca en avenida principal de Tepic" in formatted
     assert "ℹ️ Vía: Medio Local" in formatted
+    assert formatted.endswith("🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México")
 
 
 async def test_discover_source_from_url_only() -> None:

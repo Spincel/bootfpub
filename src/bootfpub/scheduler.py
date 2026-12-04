@@ -103,6 +103,7 @@ class SourceMonitorService:
                     source_id=source.id,
                     include_attribution=self.settings.include_source_attribution,
                     category=source.default_category,
+                    slogan=self.settings.page_slogan,
                 )
 
                 if source.auto_publish:
