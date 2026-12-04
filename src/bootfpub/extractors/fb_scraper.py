@@ -260,6 +260,67 @@ async def fetch_facebook_page_posts(
             await browser.close()
 
 
+async def _pick_best_article_index(page: Page, final_url: str, doc_title: str) -> int:
+    """Elige el índice del [role='article'] que corresponde al post principal de la URL."""
+    best_idx = await page.evaluate(
+        """({ finalUrl, docTitle }) => {
+            const articles = [...document.querySelectorAll('[role="article"]')];
+            if (!articles.length) return -1;
+
+            const cleanTitle = docTitle
+                .replace(/^\\(\\d+\\+?\\)\\s*/, '')
+                .replace(/\\s*[|\\-]\\s*Facebook.*$/i, '')
+                .split(' - ')[0]
+                .replace(/\\.\\.\\.$/, '')
+                .trim()
+                .toLowerCase();
+
+            // Extraer identificador clave de la URL (pfbid... o número largo)
+            const idMatch = finalUrl.match(/(pfbid[0-9A-Za-z]+|\\d{10,})/);
+            const targetId = idMatch ? idMatch[1] : '';
+
+            let bestScore = -1;
+            let bestIndex = 0;
+
+            articles.forEach((el, idx) => {
+                let score = 0;
+                const msgEl = el.querySelector('[data-ad-preview="message"], [data-ad-comet-preview="message"]');
+                const msgText = (msgEl?.innerText || el.innerText || '').trim();
+                if (msgEl) score += 20;
+                if (msgText.length >= 30) score += 10;
+
+                // Si el texto del post coincide con el inicio del <title> de la pestaña
+                if (cleanTitle.length >= 12 && msgText.toLowerCase().includes(cleanTitle.slice(0, 24))) {
+                    score += 100;
+                }
+
+                // Si algún enlace interno coincide con el ID/pfbid de la URL final
+                if (targetId) {
+                    for (const a of el.querySelectorAll('a[href]')) {
+                        if ((a.href || '').includes(targetId)) {
+                            score += 80;
+                            break;
+                        }
+                    }
+                }
+
+                // Preferir elementos dentro de dialog o main (no comentarios anidados)
+                if (!el.parentElement?.closest('[role="article"]')) score += 15;
+                if (el.closest('[role="dialog"]')) score += 10;
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestIndex = idx;
+                }
+            });
+
+            return bestIndex;
+        }""",
+        {"finalUrl": final_url, "docTitle": doc_title},
+    )
+    return int(best_idx)
+
+
 async def extract_single_facebook_post(
     post_url: str,
     storage_state_path: Path | None,
@@ -289,32 +350,45 @@ async def extract_single_facebook_post(
                     f"{challenge} Ejecuta `uv run bootfpub login-fb` para renovar tu sesión manualmente."
                 )
 
-            extracted = await _extract_article_element(
-                page=page,
-                article_index=0,
-                source_name="Facebook",
-                page_url=clean_post_url,
-                downloads_dir=downloads_dir,
-            )
-            if extracted:
-                if not extracted.source_url:
-                    extracted.source_url = clean_post_url
-                return extracted
+            final_url = canonicalize_url(page.url)
+            doc_title = await page.title()
+            best_idx = await _pick_best_article_index(page, final_url, doc_title)
 
-            # Fallback a etiquetas OpenGraph si el layout no usa role=article
-            og_title = await page.locator('meta[property="og:title"]').get_attribute("content")
-            og_desc = await page.locator('meta[property="og:description"]').get_attribute("content")
-            og_image = await page.locator('meta[property="og:image"]').get_attribute("content")
-            img_urls = [urljoin(clean_post_url, og_image)] if og_image else []
+            if best_idx >= 0:
+                extracted = await _extract_article_element(
+                    page=page,
+                    article_index=best_idx,
+                    source_name="Facebook",
+                    page_url=final_url,
+                    downloads_dir=downloads_dir,
+                )
+                if extracted:
+                    if not extracted.source_url:
+                        extracted.source_url = final_url
+                    return extracted
+
+            # Fallback instantáneo sin timeouts de locator si no hay role=article válido
+            meta = await page.evaluate(
+                """() => ({
+                    ogTitle: document.querySelector('meta[property="og:title"]')?.content || null,
+                    ogDesc: document.querySelector('meta[property="og:description"]')?.content || null,
+                    ogImage: document.querySelector('meta[property="og:image"]')?.content || null,
+                    docTitle: document.title || '',
+                })"""
+            )
+            og_title = meta.get("ogTitle") or meta.get("docTitle") or None
+            og_desc = meta.get("ogDesc") or ""
+            og_image = meta.get("ogImage")
+            img_urls = [urljoin(final_url, og_image)] if og_image else []
             local_media = await _download_images(img_urls, downloads_dir, prefix="fb_og")
 
             return ExtractedContent(
-                external_id=make_external_id("fb", clean_post_url),
+                external_id=make_external_id("fb", final_url),
                 source_name="Facebook",
-                source_url=clean_post_url,
+                source_url=final_url,
                 title=og_title,
-                body=og_desc or "",
-                link_url=clean_post_url,
+                body=og_desc,
+                link_url=final_url,
                 image_urls=img_urls,
                 local_media_paths=local_media,
             )
