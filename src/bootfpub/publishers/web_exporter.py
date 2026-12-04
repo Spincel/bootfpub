@@ -131,6 +131,8 @@ class WebPortalExporter:
         articles: list[dict[str, object]] = []
 
         for draft in published:
+            if (draft.fb_post_id or "").startswith("dryrun_") and not self.settings.dry_run:
+                continue
             title, lead, paragraphs = _extract_article_structure(draft, self.settings.page_slogan)
             slug = _slugify(title, draft.id)
 
