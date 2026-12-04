@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
 from bootfpub.config import Settings
@@ -18,6 +19,7 @@ from bootfpub.extractors.source_discovery import (
     SourceDiscoveryError,
     discover_source_from_url,
 )
+from bootfpub.media_watermark import DEFAULT_LOGO_PATH, crop_image_top
 from bootfpub.models import DraftPost, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.publishers.web_exporter import WebPortalExporter
@@ -251,6 +253,54 @@ def create_web_app(
             generate_branded_qr(qr_url, out_path)
         return FileResponse(out_path, media_type="image/png", filename="qr_buzon_zumbido.png")
 
+    async def brand_logo(request: Request) -> Response:
+        if DEFAULT_LOGO_PATH.is_file():
+            return FileResponse(DEFAULT_LOGO_PATH, media_type="image/jpeg")
+        return Response(status_code=404)
+
+    async def draft_media(request: Request) -> Response:
+        draft_id = int(request.path_params["draft_id"])
+        index = int(request.path_params["index"])
+        draft = db.get_draft(draft_id)
+        if not draft or index < 0 or index >= len(draft.local_media_paths):
+            return Response(status_code=404)
+        file_path = Path(draft.local_media_paths[index])
+        if not file_path.is_file():
+            return Response(status_code=404)
+        return FileResponse(file_path)
+
+    async def toggle_draft_photos(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        updated = db.toggle_draft_single_photo(draft_id)
+        if not updated:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        msg = "Borrador ajustado a 1 sola foto." if updated.single_photo_only else "Borrador ajustado a todas las fotos."
+        return _redirect_with_flash(msg)
+
+    async def crop_draft_photo(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        mode = str(request.path_params["mode"])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        video_exts = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+        first_img = next(
+            (Path(p) for p in draft.local_media_paths if Path(p).is_file() and Path(p).suffix.lower() not in video_exts),
+            None,
+        )
+        if not first_img:
+            return _redirect_with_flash("Este borrador no tiene una imagen local para recortar.", "error")
+        fraction = 0.50 if mode == "top" else 0.72
+        crop_image_top(first_img, keep_top_fraction=fraction, watermark_enabled=settings.watermark_enabled)
+        label = "mitad superior (50%)" if mode == "top" else "franja inferior (72%)"
+        return _redirect_with_flash(f"Imagen de borrador #{draft_id} recortada ({label}).")
+
+    async def clear_draft_media(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        if not db.clear_draft_media(draft_id):
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        return _redirect_with_flash(f"Imágenes quitadas del borrador #{draft_id}.")
+
     async def discard_draft(request: Request) -> RedirectResponse:
         draft_id = int(request.path_params["draft_id"])
         if not db.mark_draft_discarded(draft_id):
@@ -274,6 +324,8 @@ def create_web_app(
 
     routes = [
         Route("/", dashboard, methods=["GET"]),
+        Route("/brand/logo.jpg", brand_logo, methods=["GET"]),
+        Route("/media/{draft_id:int}/{index:int}", draft_media, methods=["GET"]),
         Route("/qr.png", qr_image, methods=["GET"]),
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
@@ -285,6 +337,9 @@ def create_web_app(
         Route("/sources/{source_id:int}/delete", delete_source, methods=["POST"]),
         Route("/drafts/{draft_id:int}/caption", update_caption, methods=["POST"]),
         Route("/drafts/{draft_id:int}/category", update_draft_category, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/photos/toggle", toggle_draft_photos, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/photos/crop/{mode:str}", crop_draft_photo, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/photos/clear", clear_draft_media, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
         Route("/filters", add_word_filter, methods=["POST"]),

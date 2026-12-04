@@ -79,26 +79,56 @@ async def test_web_dashboard_add_toggle_and_delete_source(tmp_path: Path) -> Non
             r_qr = await client.get("/qr.png")
             assert r_qr.status_code == 200
             assert r_qr.headers["content-type"].startswith("image/png")
+
+            r_logo = await client.get("/brand/logo.jpg")
+            assert r_logo.status_code == 200
+            assert r_logo.headers["content-type"].startswith("image/jpeg")
     finally:
         db.close()
 
 
 async def test_web_dashboard_draft_edit_and_publish(tmp_path: Path) -> None:
+    from PIL import Image
+
     app, db = _make_app(tmp_path)
     try:
+        img1 = tmp_path / "f1.jpg"
+        img2 = tmp_path / "f2.jpg"
+        Image.new("RGB", (400, 400), (30, 60, 90)).save(img1, format="JPEG")
+        Image.new("RGB", (400, 400), (90, 60, 30)).save(img2, format="JPEG")
+
         draft = db.create_draft(
             ExtractedContent(
                 external_id="url:nota1",
                 source_name="Portal Test",
-                title="Titular",
-                body="Cuerpo inicial",
+                title="Titular de prueba",
+                body="Cuerpo inicial de la nota",
                 link_url="https://portal.test/1",
+                local_media_paths=[str(img1), str(img2)],
             )
         )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
             base_url="http://testserver",
         ) as client:
+            r_home = await client.get("/")
+            assert r_home.status_code == 200
+            assert f"/media/{draft.id}/0" in r_home.text
+            assert "Publicará 2 de 2 fotos" in r_home.text
+
+            r_media = await client.get(f"/media/{draft.id}/0")
+            assert r_media.status_code == 200
+            assert r_media.headers["content-type"].startswith("image/jpeg")
+
+            r_toggle_p = await client.post(f"/drafts/{draft.id}/photos/toggle")
+            assert r_toggle_p.status_code == 303
+            assert db.get_draft(draft.id).single_photo_only is True
+
+            r_crop = await client.post(f"/drafts/{draft.id}/photos/crop/top")
+            assert r_crop.status_code == 303
+            with Image.open(img1) as cropped:
+                assert cropped.size == (400, 200)
+
             r_pub = await client.post(
                 f"/drafts/{draft.id}/publish",
                 data={"caption": "Texto editado desde el panel"},
