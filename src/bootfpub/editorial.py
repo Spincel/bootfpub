@@ -395,8 +395,13 @@ def _restructure_paragraphs(body: str, lead_in: str) -> str:
             ]
 
     formatted = "\n\n".join(raw_paras)
-    if len(formatted) > 850:
-        formatted = f"{formatted[:847].rstrip()}..."
+    if len(formatted) > 1500:
+        clipped = formatted[:1500]
+        last_period = max(clipped.rfind(". "), clipped.rfind(".\n"), clipped.rfind("! "), clipped.rfind("? "))
+        if last_period >= 400:
+            formatted = clipped[: last_period + 1].strip()
+        else:
+            formatted = f"{clipped.rsplit(' ', 1)[0].rstrip()}..."
     return f"{lead_in}\n{formatted}".strip()
 
 

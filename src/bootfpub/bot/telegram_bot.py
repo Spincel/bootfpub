@@ -98,7 +98,8 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     """Formatea el texto de vista previa enviado a Telegram."""
     mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
     cat_label = CATEGORY_LABELS.get(draft.category, draft.category.value)
-    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Fuente: {draft.source_name}"
+    ref_part = f" · Ref: {draft.source_name}" if draft.include_attribution else ""
+    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}"
     question_banner = (
         "❓ No detecté con seguridad qué categoría es. "
         "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional o Cultura) para re-redactarla antes de publicar."
@@ -107,11 +108,11 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     )
     media_info: list[str] = []
     if draft.local_media_paths:
-        media_info.append(f"📎 Archivos locales: {len(draft.local_media_paths)}")
+        media_info.append(f"📎 Archivos adjuntos: {len(draft.local_media_paths)}")
     elif draft.image_urls:
         media_info.append(f"🖼 Imagen detectada: {draft.image_urls[0]}")
-    if draft.link_url:
-        media_info.append(f"🔗 Enlace: {draft.link_url}")
+    if draft.include_attribution and draft.link_url:
+        media_info.append(f"🔗 Enlace de referencia: {draft.link_url}")
 
     caption_preview = draft.caption.strip() or "(Sin texto todavía. Usa 'Editar texto' para escribir uno)"
     if len(caption_preview) > 3000:
@@ -189,15 +190,23 @@ class TelegramController:
             except Exception as exc:
                 logger.warning("No se pudo enviar video local a Telegram (%s): %s", local_video, exc)
 
-        if sent_msg is None and local_photo and len(text) <= 1000:
+        if sent_msg is None and local_photo:
             try:
-                with local_photo.open("rb") as fh:
-                    sent_msg = await bot.send_photo(
-                        chat_id=chat_id,
-                        photo=fh,
-                        caption=text,
-                        reply_markup=keyboard,
-                    )
+                if len(text) <= 1000:
+                    with local_photo.open("rb") as fh:
+                        sent_msg = await bot.send_photo(
+                            chat_id=chat_id,
+                            photo=fh,
+                            caption=text,
+                            reply_markup=keyboard,
+                        )
+                else:
+                    with local_photo.open("rb") as fh:
+                        await bot.send_photo(
+                            chat_id=chat_id,
+                            photo=fh,
+                            caption=f"🖼 Imagen para Borrador #{draft.id}",
+                        )
             except Exception as exc:
                 logger.warning("No se pudo enviar foto local a Telegram (%s): %s", local_photo, exc)
 
