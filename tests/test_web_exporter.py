@@ -21,6 +21,8 @@ async def test_web_exporter_generates_structured_json_and_commits(tmp_path: Path
     img_file.write_bytes(b"fake-jpeg")
 
     settings = Settings(
+        _env_file=None,
+        gemini_api_key="",
         db_path=str(tmp_path / "boot.db"),
         downloads_dir=str(tmp_path / "downloads"),
         fb_page_id="1511578112037084",

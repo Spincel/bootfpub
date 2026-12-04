@@ -86,7 +86,8 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "goles",
         "partido",
         "marcador",
-        "jornada",
+        "jornada deportiva",
+        "jornada de liga",
         "liga mx",
         "fútbol",
         "futbol",
@@ -620,7 +621,7 @@ async def rewrite_with_gemini(
         f"Reescribe completamente esta nota con enfoque '{cat_name}' en español periodístico serio, claro y atractivo.\n"
         "Reglas estrictas:\n"
         "1. NO copies frases textuales de la fuente original; redacta con estructura y palabras propias.\n"
-        "2. Conserva 100% fieles los nombres propios, lugares, cifras y hechos sin inventar nada.\n"
+        "2. Conserva 100% fieles los nombres propios, lugares, cifras y hechos sin inventar nada ni agregar suposiciones (como 'autoridades investigan' si no viene en el texto).\n"
         "3. NO menciones páginas ni reporteros de origen.\n"
         "4. Responde únicamente con JSON válido: {\"title\": \"Titular breve de impacto\", \"body\": \"2 a 3 párrafos claros separados por \\n\\n\"}.\n\n"
         f"{source_text}"
@@ -630,7 +631,7 @@ async def rewrite_with_gemini(
         async with httpx.AsyncClient(timeout=20.0) as client:
             resp = await client.post(
                 url,
-                params={"key": api_key.strip()},
+                headers={"x-goog-api-key": api_key.strip()},
                 json={
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {"responseMimeType": "application/json", "temperature": 0.5},

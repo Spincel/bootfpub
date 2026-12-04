@@ -129,6 +129,8 @@ async def test_discover_source_from_url_only() -> None:
 
 async def test_web_url_only_add_category_switch_and_word_filters(tmp_path: Path) -> None:
     settings = Settings(
+        _env_file=None,
+        gemini_api_key="",
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[42],
         fb_page_id="1511578112037084",

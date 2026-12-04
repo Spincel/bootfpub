@@ -15,6 +15,8 @@ from bootfpub.scheduler import SourceMonitorService
 
 def _settings(tmp_path: Path) -> Settings:
     return Settings(
+        _env_file=None,
+        gemini_api_key="",
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[42],
         telegram_admin_chat_id=42,

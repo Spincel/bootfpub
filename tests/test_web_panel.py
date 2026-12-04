@@ -14,6 +14,8 @@ from bootfpub.web.app import create_web_app
 
 def _make_app(tmp_path: Path):
     settings = Settings(
+        _env_file=None,
+        gemini_api_key="",
         telegram_bot_token="123:test",
         telegram_allowed_user_ids=[42],
         fb_page_id="1511578112037084",
