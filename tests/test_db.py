@@ -41,7 +41,7 @@ def test_drafts_lifecycle_and_edit_state(tmp_path: Path) -> None:
         assert draft.status == DraftStatus.PENDING
         assert db.has_external_id("url:abc123") is True
         assert "Noticia Importante" in draft.caption
-        assert "Fuente: Diario Sur" in draft.caption
+        assert "Vía: Diario Sur" in draft.caption
 
         db.set_editing_draft(user_id=999, draft_id=draft.id)
         assert db.get_editing_draft_id(999) == draft.id

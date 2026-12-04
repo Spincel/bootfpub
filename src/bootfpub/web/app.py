@@ -1,4 +1,4 @@
-"""Aplicación web Starlette para gestionar fuentes y borradores desde el navegador."""
+"""Aplicación web Starlette para gestionar fuentes, enfoques, filtros y borradores."""
 
 from __future__ import annotations
 
@@ -13,7 +13,11 @@ from starlette.routing import Route
 
 from bootfpub.config import Settings
 from bootfpub.db import Database
-from bootfpub.models import DraftPost, SourceType
+from bootfpub.extractors.source_discovery import (
+    SourceDiscoveryError,
+    discover_source_from_url,
+)
+from bootfpub.models import DraftPost, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.scheduler import SourceMonitorService
 from bootfpub.web.templates import render_dashboard
@@ -48,10 +52,12 @@ def create_web_app(
         kind = request.query_params.get("kind", "info")
         sources = db.list_sources()
         drafts = db.list_drafts(limit=30)
+        word_filters = db.list_word_filters()
         html = render_dashboard(
             settings=settings,
             sources=sources,
             drafts=drafts,
+            word_filters=word_filters,
             status_filter=status,
             flash_message=msg,
             flash_kind=kind,
@@ -60,33 +66,51 @@ def create_web_app(
 
     async def add_source(request: Request) -> RedirectResponse:
         form = await request.form()
-        clean_name = str(form.get("name") or "").strip()
-        clean_url = str(form.get("url") or "").strip()
-        raw_type = str(form.get("source_type") or "").strip()
+        raw_name = str(form.get("name") or "").strip()
+        raw_url = str(form.get("url") or "").strip()
+        raw_type = str(form.get("source_type") or "auto").strip()
+        raw_cat = str(form.get("default_category") or PostCategory.AUTO.value).strip()
         auto_publish = str(form.get("auto_publish") or "") == "true"
 
-        if not clean_name or not clean_url.startswith(("http://", "https://")):
-            return _redirect_with_flash("Ingresa un nombre y una URL válida (http:// o https://).", "error")
+        if not raw_url.startswith(("http://", "https://")):
+            return _redirect_with_flash("Ingresa una URL válida que empiece con http:// o https://.", "error")
 
-        existing = db.get_source_by_url(clean_url)
+        try:
+            default_cat = PostCategory(raw_cat)
+        except ValueError:
+            default_cat = PostCategory.AUTO
+
+        preferred = raw_type if raw_type in (SourceType.FACEBOOK.value, SourceType.RSS.value) else None
+        if preferred is None or not raw_name:
+            try:
+                discovered = await discover_source_from_url(raw_url, preferred_type=preferred)
+                final_name = raw_name or discovered.name
+                final_type = SourceType(preferred) if preferred else discovered.source_type
+                final_url = discovered.url
+            except SourceDiscoveryError as exc:
+                return _redirect_with_flash(str(exc), "error")
+        else:
+            final_name = raw_name
+            final_type = SourceType(preferred)
+            final_url = raw_url
+
+        existing = db.get_source_by_url(final_url)
         if existing:
             return _redirect_with_flash(
                 f"Esa URL ya está registrada como #{existing.id} ({existing.name}).",
                 "error",
             )
 
-        try:
-            src_type = SourceType(raw_type)
-        except ValueError:
-            return _redirect_with_flash("Tipo de fuente inválido.", "error")
-
         created = db.add_source(
-            name=clean_name,
-            source_type=src_type,
-            url=clean_url,
+            name=final_name,
+            source_type=final_type,
+            url=final_url,
             auto_publish=auto_publish,
+            default_category=default_cat,
         )
-        return _redirect_with_flash(f"Fuente #{created.id} ({created.name}) agregada.")
+        return _redirect_with_flash(
+            f"Fuente #{created.id} ({created.name}) agregada como {created.source_type.value.upper()}."
+        )
 
     async def toggle_source(request: Request) -> RedirectResponse:
         source_id = int(request.path_params["source_id"])
@@ -105,6 +129,18 @@ def create_web_app(
         db.toggle_source_auto_publish(source_id, not src.auto_publish)
         modo = "auto-publicar" if not src.auto_publish else "aprobación en Telegram"
         return _redirect_with_flash(f"Fuente #{source_id} ({src.name}) cambiada a {modo}.")
+
+    async def update_source_category(request: Request) -> RedirectResponse:
+        source_id = int(request.path_params["source_id"])
+        form = await request.form()
+        raw_cat = str(form.get("default_category") or PostCategory.AUTO.value)
+        try:
+            category = PostCategory(raw_cat)
+        except ValueError:
+            return _redirect_with_flash("Categoría inválida.", "error")
+        if not db.update_source_category(source_id, category):
+            return _redirect_with_flash(f"No existe la fuente #{source_id}.", "error")
+        return _redirect_with_flash(f"Enfoque actualizado para la fuente #{source_id}.")
 
     async def delete_source(request: Request) -> RedirectResponse:
         source_id = int(request.path_params["source_id"])
@@ -144,7 +180,24 @@ def create_web_app(
         caption = str(form.get("caption") or "")
         if not db.update_draft_caption(draft_id, caption):
             return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
-        return _redirect_with_flash(f"Texto actualizado para el borrador #{draft_id}.")
+        return _redirect_with_flash(f"Texto actualizado (con filtro aplicado) para el borrador #{draft_id}.")
+
+    async def update_draft_category(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        form = await request.form()
+        raw_cat = str(form.get("category") or PostCategory.NOTICIA.value)
+        try:
+            category = PostCategory(raw_cat)
+        except ValueError:
+            return _redirect_with_flash("Categoría inválida.", "error")
+        updated = db.update_draft_category(
+            draft_id,
+            category,
+            include_attribution=settings.include_source_attribution,
+        )
+        if not updated:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        return _redirect_with_flash(f"Borrador #{draft_id} redactado con enfoque {category.value}.")
 
     async def publish_draft(request: Request) -> RedirectResponse:
         draft_id = int(request.path_params["draft_id"])
@@ -172,15 +225,34 @@ def create_web_app(
             return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
         return _redirect_with_flash(f"Borrador #{draft_id} descartado.")
 
+    async def add_word_filter(request: Request) -> RedirectResponse:
+        form = await request.form()
+        word = str(form.get("word") or "").strip()
+        replacement = str(form.get("replacement") or "").strip()
+        if not word or not replacement:
+            return _redirect_with_flash("Indica la palabra y su reemplazo.", "error")
+        rule = db.add_word_filter(word, replacement)
+        return _redirect_with_flash(f"Filtro guardado: {rule.word} -> {rule.replacement}")
+
+    async def delete_word_filter(request: Request) -> RedirectResponse:
+        filter_id = int(request.path_params["filter_id"])
+        if not db.delete_word_filter(filter_id):
+            return _redirect_with_flash("No existe ese filtro.", "error")
+        return _redirect_with_flash("Regla de filtro eliminada.")
+
     routes = [
         Route("/", dashboard, methods=["GET"]),
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
+        Route("/sources/{source_id:int}/category", update_source_category, methods=["POST"]),
         Route("/sources/{source_id:int}/delete", delete_source, methods=["POST"]),
         Route("/drafts/{draft_id:int}/caption", update_caption, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/category", update_draft_category, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
+        Route("/filters", add_word_filter, methods=["POST"]),
+        Route("/filters/{filter_id:int}/delete", delete_word_filter, methods=["POST"]),
     ]
     return Starlette(routes=routes)

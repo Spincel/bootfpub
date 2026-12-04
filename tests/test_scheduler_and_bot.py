@@ -119,6 +119,19 @@ async def test_telegram_share_link_edit_and_publish(tmp_path: Path, monkeypatch)
     assert "Nota compartida" in draft.caption
     sent_bot.send_message.assert_awaited_once()
 
+    # Simular clic en botón de categoría Leyenda
+    cat_query = SimpleNamespace(
+        data=f"cat:{draft.id}:leyenda",
+        answer=AsyncMock(),
+        message=SimpleNamespace(photo=None),
+        edit_message_text=AsyncMock(),
+    )
+    await ctrl.handle_callback(
+        SimpleNamespace(effective_user=SimpleNamespace(id=42), callback_query=cat_query),
+        context,
+    )
+    assert db.get_draft(draft.id).category.value == "leyenda"
+
     # Simular clic en Editar texto
     edit_query = SimpleNamespace(
         data=f"edit:{draft.id}",

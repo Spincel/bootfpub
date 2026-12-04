@@ -1,4 +1,4 @@
-"""Modelos de dominio para fuentes, borradores y contenido extraído."""
+"""Modelos de dominio para fuentes, borradores, categorías y filtros."""
 
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -9,6 +9,29 @@ class SourceType(StrEnum):
 
     FACEBOOK = "facebook"
     RSS = "rss"
+
+
+class PostCategory(StrEnum):
+    """Enfoque o categoría editorial de una publicación."""
+
+    AUTO = "auto"
+    NOTICIA = "noticia"
+    LEYENDA = "leyenda"
+    DEPORTES = "deportes"
+    SUCESO = "suceso"
+    NACIONAL = "nacional"
+    CULTURA = "cultura"
+
+
+CATEGORY_LABELS: dict[PostCategory, str] = {
+    PostCategory.AUTO: "Automático",
+    PostCategory.NOTICIA: "📰 Noticia",
+    PostCategory.LEYENDA: "📜 Leyenda / Historia",
+    PostCategory.DEPORTES: "⚽ Deportes",
+    PostCategory.SUCESO: "🚨 Suceso / Seguridad",
+    PostCategory.NACIONAL: "🇲🇽 Nacional",
+    PostCategory.CULTURA: "🎭 Cultura",
+}
 
 
 class DraftStatus(StrEnum):
@@ -32,9 +55,10 @@ class ExtractedContent:
     link_url: str | None = None
     image_urls: list[str] = field(default_factory=list)
     local_media_paths: list[str] = field(default_factory=list)
+    category: PostCategory | None = None
 
     def build_caption(self, include_attribution: bool = True) -> str:
-        """Construye un texto limpio y legible para publicar en la Página de Facebook."""
+        """Construye un texto base simple cuando no se aplica plantilla editorial."""
         parts: list[str] = []
         clean_title = (self.title or "").strip()
         clean_body = (self.body or "").strip()
@@ -63,6 +87,7 @@ class Source:
     url: str
     enabled: bool = True
     auto_publish: bool = False
+    default_category: PostCategory = PostCategory.AUTO
     last_checked_at: str | None = None
     created_at: str = ""
 
@@ -81,6 +106,8 @@ class DraftPost:
     image_urls: list[str]
     local_media_paths: list[str]
     status: DraftStatus
+    category: PostCategory = PostCategory.NOTICIA
+    raw_body: str = ""
     source_id: int | None = None
     telegram_chat_id: int | None = None
     telegram_message_id: int | None = None
@@ -88,3 +115,13 @@ class DraftPost:
     error_message: str | None = None
     created_at: str = ""
     published_at: str | None = None
+
+
+@dataclass(slots=True)
+class WordFilterRule:
+    """Regla de reemplazo para palabras sensibles en Facebook."""
+
+    id: int
+    word: str
+    replacement: str
+    enabled: bool = True

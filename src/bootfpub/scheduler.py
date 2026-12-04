@@ -102,6 +102,7 @@ class SourceMonitorService:
                     content=item,
                     source_id=source.id,
                     include_attribution=self.settings.include_source_attribution,
+                    category=source.default_category,
                 )
 
                 if source.auto_publish:

@@ -1,4 +1,4 @@
-"""Capa de persistencia SQLite para fuentes, cola de borradores y control de duplicados."""
+"""Capa de persistencia SQLite para fuentes, borradores, categorías y filtros de palabras."""
 
 from __future__ import annotations
 
@@ -7,7 +7,20 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bootfpub.models import DraftPost, DraftStatus, ExtractedContent, Source, SourceType
+from bootfpub.editorial import (
+    DEFAULT_WORD_FILTERS,
+    detect_category,
+    format_editorial_post,
+)
+from bootfpub.models import (
+    DraftPost,
+    DraftStatus,
+    ExtractedContent,
+    PostCategory,
+    Source,
+    SourceType,
+    WordFilterRule,
+)
 
 
 def _utc_now_iso() -> str:
@@ -30,7 +43,7 @@ class Database:
         self._conn.close()
 
     def init_schema(self) -> None:
-        """Crea las tablas e índices si no existen."""
+        """Crea tablas, aplica migraciones suaves y siembra filtros por defecto."""
         self._conn.executescript(
             """
             CREATE TABLE IF NOT EXISTS sources (
@@ -40,6 +53,7 @@ class Database:
                 url TEXT NOT NULL UNIQUE,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 auto_publish INTEGER NOT NULL DEFAULT 0,
+                default_category TEXT NOT NULL DEFAULT 'auto',
                 last_checked_at TEXT,
                 created_at TEXT NOT NULL
             );
@@ -51,6 +65,8 @@ class Database:
                 source_name TEXT NOT NULL,
                 source_url TEXT,
                 title TEXT,
+                raw_body TEXT NOT NULL DEFAULT '',
+                category TEXT NOT NULL DEFAULT 'noticia',
                 caption TEXT NOT NULL,
                 link_url TEXT,
                 image_urls_json TEXT NOT NULL DEFAULT '[]',
@@ -70,11 +86,85 @@ class Database:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS word_filters (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                word TEXT NOT NULL UNIQUE,
+                replacement TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1
+            );
+
             CREATE INDEX IF NOT EXISTS idx_drafts_status ON drafts(status);
             CREATE INDEX IF NOT EXISTS idx_sources_enabled ON sources(enabled);
             """
         )
+
+        # Migraciones seguras para bases de datos existentes
+        self._ensure_column("sources", "default_category", "TEXT NOT NULL DEFAULT 'auto'")
+        self._ensure_column("drafts", "raw_body", "TEXT NOT NULL DEFAULT ''")
+        self._ensure_column("drafts", "category", "TEXT NOT NULL DEFAULT 'noticia'")
+
+        existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
+        if existing_filters == 0:
+            self._conn.executemany(
+                "INSERT OR IGNORE INTO word_filters (word, replacement, enabled) VALUES (?, ?, 1)",
+                DEFAULT_WORD_FILTERS,
+            )
+
         self._conn.commit()
+
+    def _ensure_column(self, table: str, column: str, definition: str) -> None:
+        cols = {
+            row["name"]
+            for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        if column not in cols:
+            self._conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+    # --- Diccionario de palabras protegidas ---
+
+    def list_word_filters(self, only_enabled: bool = False) -> list[WordFilterRule]:
+        query = "SELECT * FROM word_filters"
+        if only_enabled:
+            query += " WHERE enabled = 1"
+        query += " ORDER BY word ASC"
+        rows = self._conn.execute(query).fetchall()
+        return [
+            WordFilterRule(
+                id=int(r["id"]),
+                word=str(r["word"]),
+                replacement=str(r["replacement"]),
+                enabled=bool(r["enabled"]),
+            )
+            for r in rows
+        ]
+
+    def add_word_filter(self, word: str, replacement: str) -> WordFilterRule:
+        clean_word = word.strip().lower()
+        clean_repl = replacement.strip()
+        self._conn.execute(
+            """
+            INSERT INTO word_filters (word, replacement, enabled)
+            VALUES (?, ?, 1)
+            ON CONFLICT(word) DO UPDATE SET replacement = excluded.replacement, enabled = 1
+            """,
+            (clean_word, clean_repl),
+        )
+        self._conn.commit()
+        row = self._conn.execute(
+            "SELECT * FROM word_filters WHERE word = ?",
+            (clean_word,),
+        ).fetchone()
+        return WordFilterRule(
+            id=int(row["id"]),
+            word=str(row["word"]),
+            replacement=str(row["replacement"]),
+            enabled=bool(row["enabled"]),
+        )
+
+    def delete_word_filter(self, filter_id: int) -> bool:
+        cur = self._conn.execute("DELETE FROM word_filters WHERE id = ?", (filter_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
 
     # --- Fuentes ---
 
@@ -84,15 +174,23 @@ class Database:
         source_type: SourceType,
         url: str,
         auto_publish: bool = False,
+        default_category: PostCategory = PostCategory.AUTO,
     ) -> Source:
         """Agrega una nueva fuente RSS o de Facebook."""
         now = _utc_now_iso()
         cur = self._conn.execute(
             """
-            INSERT INTO sources (name, source_type, url, enabled, auto_publish, created_at)
-            VALUES (?, ?, ?, 1, ?, ?)
+            INSERT INTO sources (name, source_type, url, enabled, auto_publish, default_category, created_at)
+            VALUES (?, ?, ?, 1, ?, ?, ?)
             """,
-            (name.strip(), source_type.value, url.strip(), int(auto_publish), now),
+            (
+                name.strip(),
+                source_type.value,
+                url.strip(),
+                int(auto_publish),
+                default_category.value,
+                now,
+            ),
         )
         self._conn.commit()
         return self.get_source(int(cur.lastrowid))  # type: ignore[return-value]
@@ -129,6 +227,14 @@ class Database:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def update_source_category(self, source_id: int, category: PostCategory) -> bool:
+        cur = self._conn.execute(
+            "UPDATE sources SET default_category = ? WHERE id = ?",
+            (category.value, source_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def delete_source(self, source_id: int) -> bool:
         cur = self._conn.execute("DELETE FROM sources WHERE id = ?", (source_id,))
         self._conn.commit()
@@ -156,18 +262,40 @@ class Database:
         source_id: int | None = None,
         include_attribution: bool = True,
         custom_caption: str | None = None,
+        category: PostCategory | None = None,
     ) -> DraftPost:
-        """Crea un borrador en cola a partir de contenido extraído."""
-        caption = custom_caption if custom_caption is not None else content.build_caption(include_attribution)
+        """Crea un borrador aplicando enfoque por categoría, estilo propio y filtro de palabras."""
+        chosen_cat = category or content.category or PostCategory.AUTO
+        if chosen_cat == PostCategory.AUTO:
+            chosen_cat = detect_category(content.title, content.body)
+
+        filters = self.list_word_filters(only_enabled=True)
+        if custom_caption is not None:
+            from bootfpub.editorial import apply_word_filter
+
+            caption = apply_word_filter(custom_caption, filters)
+        else:
+            caption = format_editorial_post(
+                title=content.title,
+                body=content.body,
+                category=chosen_cat,
+                source_name=content.source_name,
+                source_url=content.source_url,
+                link_url=content.link_url,
+                filters=filters,
+                include_attribution=include_attribution,
+                seed=content.external_id,
+            )
+
         now = _utc_now_iso()
         cur = self._conn.execute(
             """
             INSERT INTO drafts (
-                source_id, external_id, source_name, source_url, title,
+                source_id, external_id, source_name, source_url, title, raw_body, category,
                 caption, link_url, image_urls_json, local_media_paths_json,
                 status, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -175,6 +303,8 @@ class Database:
                 content.source_name,
                 content.source_url,
                 content.title,
+                content.body,
+                chosen_cat.value,
                 caption,
                 content.link_url,
                 json.dumps(content.image_urls),
@@ -211,9 +341,43 @@ class Database:
         self._conn.commit()
 
     def update_draft_caption(self, draft_id: int, new_caption: str) -> DraftPost | None:
+        from bootfpub.editorial import apply_word_filter
+
+        filters = self.list_word_filters(only_enabled=True)
+        filtered_caption = apply_word_filter(new_caption.strip(), filters)
         self._conn.execute(
             "UPDATE drafts SET caption = ? WHERE id = ?",
-            (new_caption.strip(), draft_id),
+            (filtered_caption, draft_id),
+        )
+        self._conn.commit()
+        return self.get_draft(draft_id)
+
+    def update_draft_category(
+        self,
+        draft_id: int,
+        category: PostCategory,
+        include_attribution: bool = True,
+    ) -> DraftPost | None:
+        """Cambia la categoría del borrador y regenera la redacción con ese enfoque."""
+        draft = self.get_draft(draft_id)
+        if not draft:
+            return None
+        filters = self.list_word_filters(only_enabled=True)
+        effective_cat = category if category != PostCategory.AUTO else detect_category(draft.title, draft.raw_body)
+        new_caption = format_editorial_post(
+            title=draft.title,
+            body=draft.raw_body or draft.caption,
+            category=effective_cat,
+            source_name=draft.source_name,
+            source_url=draft.source_url,
+            link_url=draft.link_url,
+            filters=filters,
+            include_attribution=include_attribution,
+            seed=draft.external_id,
+        )
+        self._conn.execute(
+            "UPDATE drafts SET category = ?, caption = ? WHERE id = ?",
+            (effective_cat.value, new_caption, draft_id),
         )
         self._conn.commit()
         return self.get_draft(draft_id)
@@ -274,6 +438,11 @@ class Database:
 
     @staticmethod
     def _row_to_source(row: sqlite3.Row) -> Source:
+        raw_cat = row["default_category"] if "default_category" in row.keys() else "auto"
+        try:
+            default_cat = PostCategory(raw_cat)
+        except ValueError:
+            default_cat = PostCategory.AUTO
         return Source(
             id=int(row["id"]),
             name=str(row["name"]),
@@ -281,12 +450,18 @@ class Database:
             url=str(row["url"]),
             enabled=bool(row["enabled"]),
             auto_publish=bool(row["auto_publish"]),
+            default_category=default_cat,
             last_checked_at=row["last_checked_at"],
             created_at=str(row["created_at"]),
         )
 
     @staticmethod
     def _row_to_draft(row: sqlite3.Row) -> DraftPost:
+        raw_cat = row["category"] if "category" in row.keys() else "noticia"
+        try:
+            cat = PostCategory(raw_cat)
+        except ValueError:
+            cat = PostCategory.NOTICIA
         return DraftPost(
             id=int(row["id"]),
             source_id=row["source_id"],
@@ -294,6 +469,8 @@ class Database:
             source_name=str(row["source_name"]),
             source_url=row["source_url"],
             title=row["title"],
+            raw_body=str(row["raw_body"]) if "raw_body" in row.keys() else "",
+            category=cat,
             caption=str(row["caption"]),
             link_url=row["link_url"],
             image_urls=json.loads(row["image_urls_json"]),

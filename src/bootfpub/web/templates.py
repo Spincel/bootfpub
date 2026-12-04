@@ -5,7 +5,15 @@ from __future__ import annotations
 from html import escape
 
 from bootfpub.config import Settings
-from bootfpub.models import DraftPost, DraftStatus, Source, SourceType
+from bootfpub.models import (
+    CATEGORY_LABELS,
+    DraftPost,
+    DraftStatus,
+    PostCategory,
+    Source,
+    SourceType,
+    WordFilterRule,
+)
 
 
 def render_dashboard(
@@ -13,6 +21,7 @@ def render_dashboard(
     settings: Settings,
     sources: list[Source],
     drafts: list[DraftPost],
+    word_filters: list[WordFilterRule] = (),
     status_filter: str | None = None,
     flash_message: str | None = None,
     flash_kind: str = "info",
@@ -43,7 +52,7 @@ def render_dashboard(
     if not sources_rows:
         sources_rows = (
             '<p class="empty-state">Aún no hay páginas o feeds agregados. '
-            "Usa el formulario de arriba para añadir el primero.</p>"
+            "Pega solo el link arriba para añadir el primero.</p>"
         )
 
     filtered_drafts = drafts
@@ -53,6 +62,12 @@ def render_dashboard(
     drafts_html = "".join(_render_draft_card(d) for d in filtered_drafts)
     if not drafts_html:
         drafts_html = '<p class="empty-state">No hay publicaciones en esta vista.</p>'
+
+    filters_html = "".join(_render_filter_chip(f) for f in word_filters)
+    if not filters_html:
+        filters_html = '<p class="empty-state">No hay palabras en el filtro.</p>'
+
+    source_cat_options = _render_category_options(PostCategory.AUTO, include_auto=True)
 
     return f"""<!DOCTYPE html>
 <html lang="es">
@@ -152,19 +167,19 @@ def render_dashboard(
     }}
     label {{ font-weight: 600; font-size: 0.92rem; }}
     .hint {{ color: var(--muted); font-size: 0.84rem; }}
-    input[type="text"], input[type="url"], textarea {{
+    input[type="text"], input[type="url"], textarea, select {{
       width: 100%;
       font: inherit;
       font-size: max(1rem, 1em);
-      padding: 0.65rem 0.75rem;
+      padding: 0.6rem 0.75rem;
       min-height: 44px;
       border: 1px solid #8a8f88;
       border-radius: 8px;
       background: #fff;
       color: var(--text);
     }}
-    textarea {{ min-height: 92px; resize: vertical; }}
-    input:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {{
+    textarea {{ min-height: 110px; resize: vertical; }}
+    input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {{
       outline: 3px solid #0b57d0;
       outline-offset: 2px;
     }}
@@ -251,6 +266,17 @@ def render_dashboard(
       gap: 0.6rem;
       margin-bottom: 0.5rem;
     }}
+    .inline-form {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin-top: 0.5rem;
+    }}
+    .inline-form select {{
+      width: auto;
+      min-width: 190px;
+    }}
     .url-link {{
       color: #0b57d0;
       word-break: break-all;
@@ -263,6 +289,28 @@ def render_dashboard(
       background: var(--accent);
       border-color: var(--accent);
       color: #fff;
+    }}
+    .word-grid {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-top: 0.75rem;
+    }}
+    .word-chip {{
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.25rem 0.6rem;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: #fcfbf9;
+      font-size: 0.88rem;
+    }}
+    .word-chip form {{ display: inline; margin: 0; }}
+    .word-chip button {{
+      min-height: 30px;
+      padding: 0.15rem 0.5rem;
+      font-size: 0.8rem;
     }}
     @media (min-width: 820px) {{
       .grid-2 {{
@@ -304,29 +352,41 @@ def render_dashboard(
     </section>
 
     <section class="panel" aria-labelledby="add-source-heading">
-      <h2 id="add-source-heading">Agregar página o medio para monitorear</h2>
+      <h2 id="add-source-heading">Agregar página con un solo enlace</h2>
       <form action="/sources" method="POST" aria-labelledby="add-source-heading">
+        <div class="field">
+          <label for="source-url">Link de la página de Facebook, sitio web o RSS *</label>
+          <span class="hint">Solo pega el enlace; el bot detecta automáticamente el nombre y el tipo.</span>
+          <input type="url" id="source-url" name="url" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="https://www.facebook.com/NayaritNoticias">
+        </div>
+
         <div class="grid-2">
           <div class="field">
-            <label for="source-name">Nombre del medio o página *</label>
-            <input type="text" id="source-name" name="name" required maxlength="100" placeholder="Ej. Nayarit Noticias">
+            <label for="source-name">Nombre personalizado (opcional)</label>
+            <input type="text" id="source-name" name="name" maxlength="100" placeholder="Déjalo vacío para detectarlo automáticamente">
           </div>
           <div class="field">
-            <label for="source-url">URL de Facebook o feed RSS *</label>
-            <input type="url" id="source-url" name="url" required autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="https://www.facebook.com/... o https://sitio.com/rss">
+            <label for="source-category">Enfoque / Categoría editorial</label>
+            <select id="source-category" name="default_category">
+              {source_cat_options}
+            </select>
           </div>
         </div>
 
         <fieldset>
           <legend>Tipo de fuente</legend>
           <div class="radio-row">
+            <label class="inline-check" for="type-auto">
+              <input type="radio" id="type-auto" name="source_type" value="auto" checked>
+              Detectar automáticamente
+            </label>
             <label class="inline-check" for="type-fb">
-              <input type="radio" id="type-fb" name="source_type" value="{SourceType.FACEBOOK.value}" checked>
-              Página o Perfil de Facebook
+              <input type="radio" id="type-fb" name="source_type" value="{SourceType.FACEBOOK.value}">
+              Facebook
             </label>
             <label class="inline-check" for="type-rss">
               <input type="radio" id="type-rss" name="source_type" value="{SourceType.RSS.value}">
-              Feed RSS de portal periodístico
+              Feed RSS
             </label>
           </div>
         </fieldset>
@@ -338,7 +398,7 @@ def render_dashboard(
           </label>
         </div>
 
-        <button type="submit" class="primary">Agregar fuente</button>
+        <button type="submit" class="primary">Agregar página</button>
       </form>
     </section>
 
@@ -364,10 +424,42 @@ def render_dashboard(
       </div>
       {drafts_html}
     </section>
+
+    <section class="panel" aria-labelledby="filters-heading">
+      <h2 id="filters-heading">Diccionario de palabras protegidas (anti-bloqueo FB)</h2>
+      <p class="sub" style="margin-bottom:0.85rem;">Estas palabras se reemplazan automáticamente en cada redacción para cuidar el alcance de tu página.</p>
+      <form action="/filters" method="POST" class="grid-2" aria-labelledby="filters-heading">
+        <div class="field">
+          <label for="filter-word">Palabra a proteger *</label>
+          <input type="text" id="filter-word" name="word" required placeholder="Ej. matar">
+        </div>
+        <div class="field">
+          <label for="filter-repl">Reemplazo *</label>
+          <input type="text" id="filter-repl" name="replacement" required placeholder="Ej. m4t4r">
+        </div>
+        <div>
+          <button type="submit" class="primary">Agregar / Actualizar palabra</button>
+        </div>
+      </form>
+      <div class="word-grid">
+        {filters_html}
+      </div>
+    </section>
   </div>
 </body>
 </html>
 """
+
+
+def _render_category_options(selected: PostCategory, include_auto: bool) -> str:
+    options: list[str] = []
+    for cat in PostCategory:
+        if cat == PostCategory.AUTO and not include_auto:
+            continue
+        is_sel = " selected" if cat == selected else ""
+        label = CATEGORY_LABELS.get(cat, cat.value)
+        options.append(f'<option value="{cat.value}"{is_sel}>{escape(label)}</option>')
+    return "".join(options)
 
 
 def _filter_link(label: str, value: str | None, current: str | None) -> str:
@@ -388,9 +480,11 @@ def _render_source_item(src: Source) -> str:
         if src.auto_publish
         else '<span class="badge badge-neutral">Aprobar en Telegram</span>'
     )
+    cat_label = CATEGORY_LABELS.get(src.default_category, src.default_category.value)
     toggle_label = "Pausar" if src.enabled else "Activar"
     auto_label = "Cambiar a aprobación manual" if src.auto_publish else "Activar auto-publicar"
     last_checked = src.last_checked_at or "Nunca"
+    cat_opts = _render_category_options(src.default_category, include_auto=True)
 
     return f"""
     <article class="source-card">
@@ -399,6 +493,7 @@ def _render_source_item(src: Source) -> str:
           <strong>#{src.id} · {escape(src.name)}</strong>
           <div class="badges" style="margin-top:0.35rem;">
             <span class="badge badge-neutral">{type_label}</span>
+            <span class="badge badge-neutral">{escape(cat_label)}</span>
             {state_badge}
             {auto_badge}
           </div>
@@ -417,6 +512,11 @@ def _render_source_item(src: Source) -> str:
       </div>
       <div><a class="url-link" href="{escape(src.url)}" target="_blank" rel="noopener noreferrer">{escape(src.url)}</a></div>
       <div class="meta">Última revisión: {escape(last_checked)}</div>
+      <form action="/sources/{src.id}/category" method="POST" class="inline-form">
+        <label for="src-cat-{src.id}">Enfoque:</label>
+        <select id="src-cat-{src.id}" name="default_category">{cat_opts}</select>
+        <button type="submit">Guardar enfoque</button>
+      </form>
     </article>
     """
 
@@ -429,6 +529,7 @@ def _render_draft_card(draft: DraftPost) -> str:
         DraftStatus.FAILED: ('<span class="badge badge-err">Con error</span>'),
     }
     status_badge = badge_map[draft.status]
+    cat_badge = f'<span class="badge badge-neutral">{escape(CATEGORY_LABELS.get(draft.category, draft.category.value))}</span>'
     link_html = (
         f'<div><a class="url-link" href="{escape(draft.link_url)}" target="_blank" rel="noopener noreferrer">{escape(draft.link_url)}</a></div>'
         if draft.link_url
@@ -447,7 +548,13 @@ def _render_draft_card(draft: DraftPost) -> str:
 
     actions_html = ""
     if draft.status in (DraftStatus.PENDING, DraftStatus.FAILED):
+        cat_opts = _render_category_options(draft.category, include_auto=False)
         actions_html = f"""
+        <form action="/drafts/{draft.id}/category" method="POST" class="inline-form">
+          <label for="draft-cat-{draft.id}">Cambiar enfoque y redactar de nuevo:</label>
+          <select id="draft-cat-{draft.id}" name="category">{cat_opts}</select>
+          <button type="submit">Aplicar enfoque</button>
+        </form>
         <form action="/drafts/{draft.id}/caption" method="POST" style="margin-top:0.65rem;">
           <div class="field">
             <label for="caption-{draft.id}">Texto de publicación</label>
@@ -470,11 +577,25 @@ def _render_draft_card(draft: DraftPost) -> str:
           <strong>Borrador #{draft.id} · {escape(draft.source_name)}</strong>
           <div class="meta">Creado: {escape(draft.created_at)}</div>
         </div>
-        {status_badge}
+        <div class="badges">
+          {cat_badge}
+          {status_badge}
+        </div>
       </div>
       {link_html}
       {err_html}
       {fb_html}
       {actions_html}
     </article>
+    """
+
+
+def _render_filter_chip(rule: WordFilterRule) -> str:
+    return f"""
+    <div class="word-chip">
+      <span><strong>{escape(rule.word)}</strong> → {escape(rule.replacement)}</span>
+      <form action="/filters/{rule.id}/delete" method="POST">
+        <button type="submit" class="danger" aria-label="Eliminar {escape(rule.word)}">✕</button>
+      </form>
+    </div>
     """

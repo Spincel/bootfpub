@@ -22,6 +22,10 @@ from bootfpub.extractors.fb_scraper import (
     FacebookAuthRequiredError,
     extract_single_facebook_post,
 )
+from bootfpub.extractors.source_discovery import (
+    SourceDiscoveryError,
+    discover_source_from_url,
+)
 from bootfpub.extractors.web_article import (
     canonicalize_url,
     extract_urls_from_text,
@@ -29,7 +33,14 @@ from bootfpub.extractors.web_article import (
     is_facebook_url,
     make_external_id,
 )
-from bootfpub.models import DraftPost, DraftStatus, ExtractedContent, SourceType
+from bootfpub.models import (
+    CATEGORY_LABELS,
+    DraftPost,
+    DraftStatus,
+    ExtractedContent,
+    PostCategory,
+    SourceType,
+)
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.scheduler import SourceMonitorService
 
@@ -37,11 +48,21 @@ logger = logging.getLogger(__name__)
 
 
 def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
-    """Construye los botones de acción para un borrador pendiente."""
+    """Construye los botones de acción y enfoque para un borrador pendiente."""
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
             InlineKeyboardButton("✏️ Editar texto", callback_data=f"edit:{draft.id}"),
+        ],
+        [
+            InlineKeyboardButton("📰 Noticia", callback_data=f"cat:{draft.id}:noticia"),
+            InlineKeyboardButton("📜 Leyenda", callback_data=f"cat:{draft.id}:leyenda"),
+            InlineKeyboardButton("⚽ Deportes", callback_data=f"cat:{draft.id}:deportes"),
+        ],
+        [
+            InlineKeyboardButton("🚨 Suceso", callback_data=f"cat:{draft.id}:suceso"),
+            InlineKeyboardButton("🇲🇽 Nacional", callback_data=f"cat:{draft.id}:nacional"),
+            InlineKeyboardButton("🎭 Cultura", callback_data=f"cat:{draft.id}:cultura"),
         ],
         [
             InlineKeyboardButton("🗑 Descartar", callback_data=f"disc:{draft.id}"),
@@ -55,7 +76,8 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
 def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     """Formatea el texto de vista previa enviado a Telegram."""
     mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
-    header = f"{mode_tag}📰 Borrador #{draft.id} · Fuente: {draft.source_name}"
+    cat_label = CATEGORY_LABELS.get(draft.category, draft.category.value)
+    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Fuente: {draft.source_name}"
     media_info: list[str] = []
     if draft.local_media_paths:
         media_info.append(f"🖼 Imágenes descargadas: {len(draft.local_media_paths)}")
@@ -169,6 +191,7 @@ class TelegramController:
             "• Envíame texto plano para crear una publicación directa.\n\n"
             "🛠 Comandos de monitoreo:\n"
             "/fuentes — Ver perfiles/páginas/RSS monitoreados\n"
+            "/agregar https://... — Agregar fuente detectando nombre y tipo solo con el link\n"
             "/agregar_fb Nombre | https://facebook.com/... — Agregar perfil o página FB\n"
             "/agregar_rss Nombre | https://sitio.com/rss — Agregar feed RSS\n"
             "/pausar <id> | /activar <id> | /eliminar <id> — Gestionar fuentes\n"
@@ -194,15 +217,20 @@ class TelegramController:
         lines = ["📚 Fuentes configuradas:"]
         for src in sources:
             state = "✅ Activa" if src.enabled else "⏸ Pausada"
+            cat_label = CATEGORY_LABELS.get(src.default_category, src.default_category.value)
             last = src.last_checked_at or "nunca"
-            lines.append(f"#{src.id} [{src.source_type.value.upper()}] {src.name} — {state}\n   {src.url}\n   Última revisión: {last}")
+            lines.append(
+                f"#{src.id} [{src.source_type.value.upper()}] {src.name} — {state} · {cat_label}\n"
+                f"   {src.url}\n"
+                f"   Última revisión: {last}"
+            )
         await update.effective_message.reply_text("\n".join(lines))
 
     async def _add_source_common(
         self,
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
-        source_type: SourceType,
+        source_type: SourceType | None,
         usage_hint: str,
     ) -> None:
         if not self.is_authorized(update.effective_user.id if update.effective_user else None):
@@ -210,6 +238,7 @@ class TelegramController:
             return
 
         raw_args = " ".join(context.args or []).strip()
+        name_part = ""
         if "|" in raw_args:
             name_part, url_part = [p.strip() for p in raw_args.split("|", 1)]
         else:
@@ -218,22 +247,49 @@ class TelegramController:
                 await update.effective_message.reply_text(f"Uso correcto:\n{usage_hint}")
                 return
             url_part = urls[0]
-            name_part = raw_args.replace(url_part, "").strip() or url_part
+            name_part = raw_args.replace(url_part, "").strip()
 
         if not url_part.startswith("http"):
             await update.effective_message.reply_text(f"La URL debe empezar con http:// o https://\n{usage_hint}")
             return
 
-        existing = self.db.get_source_by_url(url_part)
+        resolved_type = source_type
+        resolved_url = url_part
+        resolved_name = name_part
+
+        if resolved_type is None or not resolved_name:
+            try:
+                discovered = await discover_source_from_url(
+                    url_part,
+                    preferred_type=source_type.value if source_type else None,
+                )
+                resolved_type = resolved_type or discovered.source_type
+                resolved_url = discovered.url
+                if not resolved_name:
+                    resolved_name = discovered.name
+            except SourceDiscoveryError as exc:
+                await update.effective_message.reply_text(f"⚠️ {exc}")
+                return
+
+        existing = self.db.get_source_by_url(resolved_url)
         if existing:
             await update.effective_message.reply_text(
                 f"Esa URL ya existe como fuente #{existing.id} ({existing.name})."
             )
             return
 
-        src = self.db.add_source(name=name_part, source_type=source_type, url=url_part)
+        assert resolved_type is not None
+        src = self.db.add_source(name=resolved_name, source_type=resolved_type, url=resolved_url)
         await update.effective_message.reply_text(
             f"✅ Fuente #{src.id} agregada ({src.source_type.value}): {src.name}\n{src.url}"
+        )
+
+    async def cmd_add_auto(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._add_source_common(
+            update,
+            context,
+            None,
+            "/agregar https://www.facebook.com/pagina (o URL de sitio/RSS)",
         )
 
     async def cmd_add_fb(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -241,7 +297,7 @@ class TelegramController:
             update,
             context,
             SourceType.FACEBOOK,
-            "/agregar_fb Nombre del Medio | https://www.facebook.com/pagina",
+            "/agregar_fb https://www.facebook.com/pagina (el nombre es opcional)",
         )
 
     async def cmd_add_rss(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -249,7 +305,7 @@ class TelegramController:
             update,
             context,
             SourceType.RSS,
-            "/agregar_rss Nombre del Medio | https://sitio.com/rss",
+            "/agregar_rss https://sitio.com/rss (el nombre es opcional)",
         )
 
     async def cmd_toggle_source(
@@ -459,11 +515,33 @@ class TelegramController:
             await query.answer("No autorizado", show_alert=True)
             return
 
-        action, raw_id = query.data.split(":", 1)
-        draft_id = int(raw_id)
+        parts = query.data.split(":")
+        action = parts[0]
+        draft_id = int(parts[1])
         draft = self.db.get_draft(draft_id)
         if not draft:
             await query.answer("Borrador no encontrado", show_alert=True)
+            return
+
+        if action == "cat" and len(parts) == 3:
+            try:
+                new_cat = PostCategory(parts[2])
+            except ValueError:
+                await query.answer("Categoría inválida", show_alert=True)
+                return
+            updated = self.db.update_draft_category(
+                draft_id,
+                new_cat,
+                include_attribution=self.settings.include_source_attribution,
+            )
+            if updated:
+                await query.answer(f"Enfoque cambiado a {CATEGORY_LABELS.get(new_cat, new_cat.value)}")
+                preview = format_draft_preview(updated, self.settings.dry_run)
+                keyboard = build_draft_keyboard(updated)
+                if query.message and query.message.photo:
+                    await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
+                elif query.message:
+                    await query.edit_message_text(text=preview, reply_markup=keyboard)
             return
 
         if action == "disc":
@@ -549,6 +627,7 @@ def build_application(
 
     app.add_handler(CommandHandler(["start", "help"], controller.cmd_start))
     app.add_handler(CommandHandler(["fuentes", "sources"], controller.cmd_sources))
+    app.add_handler(CommandHandler(["agregar", "add"], controller.cmd_add_auto))
     app.add_handler(CommandHandler(["agregar_fb", "addfb"], controller.cmd_add_fb))
     app.add_handler(CommandHandler(["agregar_rss", "addrss"], controller.cmd_add_rss))
     app.add_handler(CommandHandler(["pausar", "pause"], controller.cmd_pause_source))

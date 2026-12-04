@@ -7,6 +7,11 @@ from bootfpub.extractors.fb_scraper import (
     interactive_facebook_login,
 )
 from bootfpub.extractors.rss_watcher import fetch_rss_entries
+from bootfpub.extractors.source_discovery import (
+    DiscoveredSource,
+    SourceDiscoveryError,
+    discover_source_from_url,
+)
 from bootfpub.extractors.web_article import (
     canonicalize_url,
     extract_urls_from_text,
@@ -15,8 +20,11 @@ from bootfpub.extractors.web_article import (
 )
 
 __all__ = [
+    "DiscoveredSource",
     "FacebookAuthRequiredError",
+    "SourceDiscoveryError",
     "canonicalize_url",
+    "discover_source_from_url",
     "extract_single_facebook_post",
     "extract_urls_from_text",
     "extract_web_article",
