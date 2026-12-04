@@ -1,0 +1,82 @@
+"""Pruebas para FacebookPagePublisher con DRY_RUN y Meta Graph API simulada."""
+
+from pathlib import Path
+
+import httpx
+import pytest
+import respx
+
+from bootfpub.models import DraftPost, DraftStatus
+from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+
+
+def _make_draft(**overrides: object) -> DraftPost:
+    defaults: dict[str, object] = {
+        "id": 1,
+        "external_id": "url:1",
+        "source_name": "Diario",
+        "source_url": "https://diario.test/1",
+        "title": "Nota",
+        "caption": "Titular de prueba",
+        "link_url": "https://diario.test/1",
+        "image_urls": [],
+        "local_media_paths": [],
+        "status": DraftStatus.PENDING,
+    }
+    defaults.update(overrides)
+    return DraftPost(**defaults)  # type: ignore[arg-type]
+
+
+async def test_dry_run_skips_http_calls() -> None:
+    pub = FacebookPagePublisher(page_id="12345", access_token="", dry_run=True)
+    post_id = await pub.publish_draft(_make_draft())
+    assert post_id == "dryrun_12345_1"
+
+
+async def test_publish_link_post_success() -> None:
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post("https://graph.facebook.com/v22.0/999/feed").mock(
+            return_value=httpx.Response(200, json={"id": "999_111"})
+        )
+        async with httpx.AsyncClient() as client:
+            pub = FacebookPagePublisher("999", "tok_secret", dry_run=False, client=client)
+            post_id = await pub.publish_draft(_make_draft())
+            assert post_id == "999_111"
+            assert route.called
+
+
+async def test_publish_multi_local_photos(tmp_path: Path) -> None:
+    img1 = tmp_path / "a.jpg"
+    img2 = tmp_path / "b.png"
+    img1.write_bytes(b"jpeg-bytes")
+    img2.write_bytes(b"png-bytes")
+
+    with respx.mock(assert_all_called=True) as router:
+        router.post("https://graph.facebook.com/v22.0/999/photos").mock(
+            side_effect=[
+                httpx.Response(200, json={"id": "photo_1"}),
+                httpx.Response(200, json={"id": "photo_2"}),
+            ]
+        )
+        router.post("https://graph.facebook.com/v22.0/999/feed").mock(
+            return_value=httpx.Response(200, json={"id": "999_album_1"})
+        )
+        async with httpx.AsyncClient() as client:
+            pub = FacebookPagePublisher("999", "tok_secret", dry_run=False, client=client)
+            draft = _make_draft(local_media_paths=[str(img1), str(img2)], link_url=None)
+            post_id = await pub.publish_draft(draft)
+            assert post_id == "999_album_1"
+
+
+async def test_publish_raises_graph_error() -> None:
+    with respx.mock(assert_all_called=True) as router:
+        router.post("https://graph.facebook.com/v22.0/999/feed").mock(
+            return_value=httpx.Response(
+                400,
+                json={"error": {"message": "Invalid OAuth access token", "code": 190}},
+            )
+        )
+        async with httpx.AsyncClient() as client:
+            pub = FacebookPagePublisher("999", "bad_token", dry_run=False, client=client)
+            with pytest.raises(FacebookPublishError, match="190"):
+                await pub.publish_draft(_make_draft())

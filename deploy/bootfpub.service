@@ -1,0 +1,15 @@
+[Unit]
+Description=bootfpub - Bot de Telegram y monitoreo de notas para Facebook
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__WORKDIR__
+ExecStart=__WORKDIR__/.venv/bin/bootfpub run-bot
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,101 @@
+"""Pruebas de integración para el panel web local de bootfpub."""
+
+from pathlib import Path
+
+import httpx
+
+from bootfpub.config import Settings
+from bootfpub.db import Database
+from bootfpub.models import DraftStatus, ExtractedContent
+from bootfpub.publishers.facebook_graph import FacebookPagePublisher
+from bootfpub.scheduler import SourceMonitorService
+from bootfpub.web.app import create_web_app
+
+
+def _make_app(tmp_path: Path):
+    settings = Settings(
+        telegram_bot_token="123:test",
+        telegram_allowed_user_ids=[42],
+        fb_page_id="1511578112037084",
+        fb_page_access_token="tok",
+        dry_run=True,
+        db_path=str(tmp_path / "web.db"),
+        downloads_dir=str(tmp_path / "downloads"),
+        fb_storage_state_path=str(tmp_path / "fb_session.json"),
+    )
+    db = Database(settings.db_file)
+    publisher = FacebookPagePublisher(settings.fb_page_id, settings.fb_page_access_token, dry_run=True)
+    monitor = SourceMonitorService(settings, db, publisher)
+    app = create_web_app(settings, db, publisher, monitor)
+    return app, db
+
+
+async def test_web_dashboard_add_toggle_and_delete_source(tmp_path: Path) -> None:
+    app, db = _make_app(tmp_path)
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            r_home = await client.get("/")
+            assert r_home.status_code == 200
+            assert "Zumbido Informativo" in r_home.text
+            assert "1511578112037084" in r_home.text
+
+            r_add = await client.post(
+                "/sources",
+                data={
+                    "name": "Medio Nayarit",
+                    "url": "https://www.facebook.com/MedioNayarit",
+                    "source_type": "facebook",
+                },
+            )
+            assert r_add.status_code == 303
+
+            sources = db.list_sources()
+            assert len(sources) == 1
+            assert sources[0].name == "Medio Nayarit"
+            assert sources[0].enabled is True
+
+            r_toggle = await client.post(f"/sources/{sources[0].id}/toggle")
+            assert r_toggle.status_code == 303
+            assert db.get_source(sources[0].id).enabled is False
+
+            r_auto = await client.post(f"/sources/{sources[0].id}/auto")
+            assert r_auto.status_code == 303
+            assert db.get_source(sources[0].id).auto_publish is True
+
+            r_del = await client.post(f"/sources/{sources[0].id}/delete")
+            assert r_del.status_code == 303
+            assert db.list_sources() == []
+    finally:
+        db.close()
+
+
+async def test_web_dashboard_draft_edit_and_publish(tmp_path: Path) -> None:
+    app, db = _make_app(tmp_path)
+    try:
+        draft = db.create_draft(
+            ExtractedContent(
+                external_id="url:nota1",
+                source_name="Portal Test",
+                title="Titular",
+                body="Cuerpo inicial",
+                link_url="https://portal.test/1",
+            )
+        )
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+        ) as client:
+            r_pub = await client.post(
+                f"/drafts/{draft.id}/publish",
+                data={"caption": "Texto editado desde el panel"},
+            )
+            assert r_pub.status_code == 303
+            updated = db.get_draft(draft.id)
+            assert updated.caption == "Texto editado desde el panel"
+            assert updated.status == DraftStatus.PUBLISHED
+            assert updated.fb_post_id == f"dryrun_1511578112037084_{draft.id}"
+    finally:
+        db.close()

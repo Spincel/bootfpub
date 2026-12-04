@@ -1,0 +1,40 @@
+[project]
+name = "bootfpub"
+version = "0.1.0"
+description = "Bot de monitoreo de notas periodísticas (Facebook / RSS / Links) y publicación asistida vía Telegram hacia una Página de Facebook."
+readme = "README.md"
+authors = [
+    { name = "Spincel", email = "104596460+Spincel@users.noreply.github.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "beautifulsoup4>=4.15.0",
+    "feedparser>=6.0.14",
+    "httpx>=0.28.1",
+    "lxml>=6.2.1",
+    "playwright>=1.65.3",
+    "pydantic-settings>=2.16.4",
+    "python-multipart>=0.0.34",
+    "python-telegram-bot[job-queue]>=21.0",
+    "starlette>=0.40.0",
+    "uvicorn>=0.32.0",
+]
+
+[project.scripts]
+bootfpub = "bootfpub:main"
+
+[build-system]
+requires = ["uv_build>=0.12.22,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "respx>=0.23.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

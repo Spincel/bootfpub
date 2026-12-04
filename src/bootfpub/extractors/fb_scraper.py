@@ -1,0 +1,332 @@
+"""Extractor de publicaciones públicas de Facebook con Playwright y sesión autorizada.
+
+IMPORTANTE: Este módulo no evade muros de inicio de sesión, checkpoints ni CAPTCHAs.
+Si Facebook solicita autenticación o verificación, se detiene e informa al administrador
+para que inicie sesión manualmente mediante `bootfpub login-fb`.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import re
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
+import httpx
+from playwright.async_api import Page, async_playwright
+
+from bootfpub.extractors.web_article import canonicalize_url, make_external_id
+from bootfpub.models import ExtractedContent
+
+logger = logging.getLogger(__name__)
+
+_POST_URL_HINTS = ("/posts/", "/permalink/", "story_fbid=", "/videos/", "/reel/", "/photo")
+
+
+class FacebookAuthRequiredError(RuntimeError):
+    """Se lanza cuando Facebook exige inicio de sesión, checkpoint o verificación humana."""
+
+
+def _detect_challenge_or_login(url: str, page_text: str) -> str | None:
+    lower_url = url.lower()
+    lower_text = page_text.lower()
+    if "/login" in lower_url or "login_attempt" in lower_url:
+        return "Facebook redirigió a inicio de sesión."
+    if "/checkpoint" in lower_url:
+        return "Facebook mostró un checkpoint de seguridad en la cuenta."
+    if any(
+        marker in lower_text
+        for marker in (
+            "captcha",
+            "security check",
+            "confirm you're human",
+            "confirma que eres humano",
+            "inicia sesión para continuar",
+        )
+    ):
+        return "Facebook requiere verificación manual o inicio de sesión."
+    return None
+
+
+async def _download_images(
+    image_urls: list[str],
+    downloads_dir: Path,
+    prefix: str,
+) -> list[str]:
+    """Descarga imágenes de CDN de Facebook localmente para subirlas de forma fiable."""
+    if not image_urls:
+        return []
+    downloads_dir.mkdir(parents=True, exist_ok=True)
+    local_paths: list[str] = []
+    async with httpx.AsyncClient(follow_redirects=True, timeout=20.0) as client:
+        for idx, img_url in enumerate(image_urls[:4]):
+            try:
+                resp = await client.get(img_url)
+                resp.raise_for_status()
+                content_type = resp.headers.get("content-type", "")
+                ext = ".png" if "png" in content_type else ".jpg"
+                digest = hashlib.sha256(img_url.encode("utf-8")).hexdigest()[:12]
+                file_path = downloads_dir / f"{prefix}_{idx}_{digest}{ext}"
+                file_path.write_bytes(resp.content)
+                local_paths.append(str(file_path))
+            except httpx.HTTPError as exc:
+                logger.warning("No se pudo descargar imagen de Facebook (%s): %s", img_url, exc)
+    return local_paths
+
+
+async def _extract_article_element(
+    page: Page,
+    article_index: int,
+    source_name: str,
+    page_url: str,
+    downloads_dir: Path,
+) -> ExtractedContent | None:
+    """Extrae texto, enlace de nota e imágenes de un elemento [role='article'] visible."""
+    data = await page.evaluate(
+        """(idx) => {
+            const articles = document.querySelectorAll('[role="article"]');
+            const el = articles[idx];
+            if (!el) return null;
+
+            // Expandir "Ver más" si existe dentro del post
+            for (const btn of el.querySelectorAll('[role="button"]')) {
+                const label = (btn.innerText || '').trim().toLowerCase();
+                if (label === 'ver más' || label === 'see more') {
+                    try { btn.click(); } catch (_) {}
+                }
+            }
+
+            const messageNodes = el.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"], div[dir="auto"]');
+            const textChunks = [];
+            const seenText = new Set();
+            for (const node of messageNodes) {
+                const txt = (node.innerText || '').trim();
+                if (txt.length >= 20 && !seenText.has(txt)) {
+                    seenText.add(txt);
+                    textChunks.push(txt);
+                }
+            }
+
+            let postLink = null;
+            let externalLink = null;
+            for (const a of el.querySelectorAll('a[href]')) {
+                const href = a.href || '';
+                if (!postLink && (/\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\/|\\/photo/.test(href))) {
+                    postLink = href;
+                } else if (
+                    !externalLink &&
+                    href.startsWith('http') &&
+                    !href.includes('facebook.com') &&
+                    !href.includes('fb.com')
+                ) {
+                    externalLink = href;
+                }
+            }
+
+            const images = [];
+            for (const img of el.querySelectorAll('img[src]')) {
+                const src = img.src || '';
+                const width = img.naturalWidth || img.width || 0;
+                if (
+                    src.startsWith('http') &&
+                    (src.includes('scontent') || src.includes('fbcdn')) &&
+                    width >= 180 &&
+                    !images.includes(src)
+                ) {
+                    images.push(src);
+                }
+            }
+
+            return {
+                body: textChunks.join('\\n\\n').trim(),
+                postLink,
+                externalLink,
+                images: images.slice(0, 4),
+            };
+        }""",
+        article_index,
+    )
+
+    if not data:
+        return None
+
+    body = str(data.get("body") or "").strip()
+    post_link = data.get("postLink")
+    external_link = data.get("externalLink")
+    image_urls = list(data.get("images") or [])
+
+    if not body and not image_urls and not external_link:
+        return None
+
+    canonical_post_link = canonicalize_url(post_link) if post_link else None
+    unique_seed = canonical_post_link or f"{page_url}::{body[:160]}"
+    external_id = make_external_id("fb", unique_seed)
+    short_hash = external_id.split(":", 1)[1][:10]
+
+    local_media = await _download_images(image_urls, downloads_dir, prefix=f"fb_{short_hash}")
+
+    # Limpiar posibles URLs de redirección l.facebook.com/l.php?u=...
+    clean_external_link = _unwrap_fb_redirect(external_link) if external_link else None
+
+    return ExtractedContent(
+        external_id=external_id,
+        source_name=source_name,
+        source_url=canonical_post_link or page_url,
+        title=None,
+        body=body,
+        link_url=clean_external_link or canonical_post_link,
+        image_urls=image_urls,
+        local_media_paths=local_media,
+    )
+
+
+def _unwrap_fb_redirect(url: str) -> str:
+    """Extrae el destino real cuando Facebook envuelve enlaces en l.facebook.com/l.php?u=..."""
+    parsed = urlparse(url)
+    if parsed.netloc.endswith("facebook.com") and parsed.path == "/l.php":
+        match = re.search(r"(?:^|&)u=([^&]+)", parsed.query)
+        if match:
+            from urllib.parse import unquote
+
+            return canonicalize_url(unquote(match.group(1)))
+    return canonicalize_url(url)
+
+
+async def fetch_facebook_page_posts(
+    page_url: str,
+    source_name: str,
+    storage_state_path: Path | None,
+    downloads_dir: Path,
+    limit: int = 5,
+    headless: bool = True,
+) -> list[ExtractedContent]:
+    """Lee publicaciones recientes de un perfil o página pública de Facebook usando Playwright."""
+    storage_arg = str(storage_state_path) if storage_state_path and storage_state_path.exists() else None
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=headless)
+        context = await browser.new_context(
+            storage_state=storage_arg,
+            locale="es-MX",
+            viewport={"width": 1280, "height": 900},
+        )
+        page = await context.new_page()
+        try:
+            await page.goto(page_url, wait_until="domcontentloaded", timeout=35000)
+            await page.wait_for_timeout(3500)
+
+            body_text = await page.inner_text("body")
+            challenge = _detect_challenge_or_login(page.url, body_text[:2000])
+            if challenge:
+                raise FacebookAuthRequiredError(
+                    f"{challenge} Ejecuta `uv run bootfpub login-fb` para renovar tu sesión manualmente."
+                )
+
+            # Hacer scroll suave para cargar publicaciones recientes
+            for _ in range(2):
+                await page.mouse.wheel(0, 1400)
+                await page.wait_for_timeout(1500)
+
+            count = await page.locator('[role="article"]').count()
+            items: list[ExtractedContent] = []
+            seen_ids: set[str] = set()
+
+            for idx in range(min(count, limit * 2)):
+                if len(items) >= limit:
+                    break
+                extracted = await _extract_article_element(
+                    page=page,
+                    article_index=idx,
+                    source_name=source_name,
+                    page_url=page_url,
+                    downloads_dir=downloads_dir,
+                )
+                if extracted and extracted.external_id not in seen_ids:
+                    seen_ids.add(extracted.external_id)
+                    items.append(extracted)
+
+            return items
+        finally:
+            await context.close()
+            await browser.close()
+
+
+async def extract_single_facebook_post(
+    post_url: str,
+    storage_state_path: Path | None,
+    downloads_dir: Path,
+    headless: bool = True,
+) -> ExtractedContent:
+    """Extrae el contenido de un enlace específico de publicación en Facebook."""
+    clean_post_url = canonicalize_url(post_url)
+    storage_arg = str(storage_state_path) if storage_state_path and storage_state_path.exists() else None
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=headless)
+        context = await browser.new_context(
+            storage_state=storage_arg,
+            locale="es-MX",
+            viewport={"width": 1280, "height": 900},
+        )
+        page = await context.new_page()
+        try:
+            await page.goto(clean_post_url, wait_until="domcontentloaded", timeout=35000)
+            await page.wait_for_timeout(3500)
+
+            body_text = await page.inner_text("body")
+            challenge = _detect_challenge_or_login(page.url, body_text[:2000])
+            if challenge:
+                raise FacebookAuthRequiredError(
+                    f"{challenge} Ejecuta `uv run bootfpub login-fb` para renovar tu sesión manualmente."
+                )
+
+            extracted = await _extract_article_element(
+                page=page,
+                article_index=0,
+                source_name="Facebook",
+                page_url=clean_post_url,
+                downloads_dir=downloads_dir,
+            )
+            if extracted:
+                if not extracted.source_url:
+                    extracted.source_url = clean_post_url
+                return extracted
+
+            # Fallback a etiquetas OpenGraph si el layout no usa role=article
+            og_title = await page.locator('meta[property="og:title"]').get_attribute("content")
+            og_desc = await page.locator('meta[property="og:description"]').get_attribute("content")
+            og_image = await page.locator('meta[property="og:image"]').get_attribute("content")
+            img_urls = [urljoin(clean_post_url, og_image)] if og_image else []
+            local_media = await _download_images(img_urls, downloads_dir, prefix="fb_og")
+
+            return ExtractedContent(
+                external_id=make_external_id("fb", clean_post_url),
+                source_name="Facebook",
+                source_url=clean_post_url,
+                title=og_title,
+                body=og_desc or "",
+                link_url=clean_post_url,
+                image_urls=img_urls,
+                local_media_paths=local_media,
+            )
+        finally:
+            await context.close()
+            await browser.close()
+
+
+async def interactive_facebook_login(storage_state_path: Path) -> None:
+    """Abre un navegador visible para que el usuario inicie sesión manualmente en Facebook."""
+    storage_state_path.parent.mkdir(parents=True, exist_ok=True)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=False)
+        context = await browser.new_context(locale="es-MX", viewport={"width": 1280, "height": 900})
+        page = await context.new_page()
+        await page.goto("https://www.facebook.com/", wait_until="domcontentloaded")
+        print("\n[bootfpub] Se abrió el navegador en Facebook.")
+        print("[bootfpub] Inicia sesión manualmente y completa cualquier verificación si te la pide.")
+        input("[bootfpub] Cuando ya veas tu feed normal, presiona ENTER aquí para guardar la sesión... ")
+        await context.storage_state(path=str(storage_state_path))
+        await context.close()
+        await browser.close()
+        print(f"[bootfpub] Sesión guardada en: {storage_state_path}")

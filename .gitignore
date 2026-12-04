@@ -1,0 +1,17 @@
+# Entorno y secretos
+.env
+data/
+*.db
+*.sqlite3
+downloads/
+fb_session.json
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+dist/
+build/
+*.egg-info/

@@ -1,0 +1,75 @@
+"""Configuración centralizada cargada desde variables de entorno y archivo .env."""
+
+from pathlib import Path
+from typing import Annotated
+
+from pydantic import field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Configuración principal de bootfpub."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    telegram_bot_token: str = ""
+    telegram_allowed_user_ids: Annotated[list[int], NoDecode] = []
+    telegram_admin_chat_id: int | None = None
+
+    fb_page_id: str = ""
+    fb_page_access_token: str = ""
+    fb_graph_api_version: str = "v22.0"
+
+    dry_run: bool = True
+    poll_interval_minutes: int = 15
+    max_items_per_source: int = 5
+
+    db_path: str = "data/bootfpub.db"
+    downloads_dir: str = "data/downloads"
+    fb_storage_state_path: str = "data/fb_session.json"
+    fb_headless: bool = True
+
+    web_enabled: bool = True
+    web_host: str = "127.0.0.1"
+    web_port: int = 8765
+
+    include_source_attribution: bool = True
+
+    @field_validator("telegram_allowed_user_ids", mode="before")
+    @classmethod
+    def parse_allowed_user_ids(cls, value: object) -> list[int]:
+        """Acepta lista, entero único o cadena separada por comas."""
+        if value is None or value == "":
+            return []
+        if isinstance(value, int):
+            return [value]
+        if isinstance(value, str):
+            cleaned = value.strip().strip("[]")
+            if not cleaned:
+                return []
+            return [int(item.strip()) for item in cleaned.split(",") if item.strip()]
+        if isinstance(value, (list, tuple, set)):
+            return [int(item) for item in value]
+        raise ValueError("TELEGRAM_ALLOWED_USER_IDS debe ser una lista o enteros separados por coma")
+
+    @property
+    def db_file(self) -> Path:
+        return Path(self.db_path)
+
+    @property
+    def downloads_path(self) -> Path:
+        return Path(self.downloads_dir)
+
+    @property
+    def fb_session_path(self) -> Path:
+        return Path(self.fb_storage_state_path)
+
+    def ensure_directories(self) -> None:
+        """Crea directorios locales necesarios para SQLite, descargas y sesión."""
+        self.db_file.parent.mkdir(parents=True, exist_ok=True)
+        self.downloads_path.mkdir(parents=True, exist_ok=True)
+        self.fb_session_path.parent.mkdir(parents=True, exist_ok=True)

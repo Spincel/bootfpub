@@ -1,0 +1,161 @@
+"""Pruebas de integración para SourceMonitorService y flujos del TelegramController."""
+
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+from bootfpub.bot.telegram_bot import TelegramController
+from bootfpub.config import Settings
+from bootfpub.db import Database
+from bootfpub.extractors.fb_scraper import FacebookAuthRequiredError
+from bootfpub.models import DraftStatus, ExtractedContent, SourceType
+from bootfpub.publishers.facebook_graph import FacebookPagePublisher
+from bootfpub.scheduler import SourceMonitorService
+
+
+def _settings(tmp_path: Path) -> Settings:
+    return Settings(
+        telegram_bot_token="123:test",
+        telegram_allowed_user_ids=[42],
+        telegram_admin_chat_id=42,
+        fb_page_id="page1",
+        fb_page_access_token="tok",
+        dry_run=True,
+        db_path=str(tmp_path / "bot.db"),
+        downloads_dir=str(tmp_path / "downloads"),
+        fb_storage_state_path=str(tmp_path / "fb_session.json"),
+    )
+
+
+async def test_scheduler_deduplicates_and_handles_fb_auth_alert(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    db = Database(settings.db_file)
+    publisher = FacebookPagePublisher("page1", "tok", dry_run=True)
+    monitor = SourceMonitorService(settings, db, publisher)
+
+    db.add_source("RSS Medio", SourceType.RSS, "https://rss.test/feed.xml")
+    db.add_source("FB Perfil", SourceType.FACEBOOK, "https://facebook.com/perfil")
+
+    sample_item = ExtractedContent(
+        external_id="rss:item1",
+        source_name="RSS Medio",
+        title="Nota 1",
+        body="Cuerpo 1",
+        link_url="https://rss.test/1",
+    )
+
+    async def fake_rss(**kwargs):
+        return [sample_item]
+
+    async def fake_fb(**kwargs):
+        raise FacebookAuthRequiredError("Se requiere login manual")
+
+    monkeypatch.setattr("bootfpub.scheduler.fetch_rss_entries", fake_rss)
+    monkeypatch.setattr("bootfpub.scheduler.fetch_facebook_page_posts", fake_fb)
+
+    notified_drafts = []
+    alerts = []
+
+    async def on_draft(d):
+        notified_drafts.append(d)
+
+    async def on_alert(msg):
+        alerts.append(msg)
+
+    summary1 = await monitor.poll_all_sources(on_new_draft=on_draft, on_alert=on_alert)
+    assert summary1.checked_sources == 2
+    assert len(summary1.new_drafts) == 1
+    assert len(notified_drafts) == 1
+    assert len(alerts) == 1
+    assert "login manual" in alerts[0]
+
+    # Segunda ronda: no debe duplicar rss:item1
+    summary2 = await monitor.poll_all_sources(on_new_draft=on_draft, on_alert=on_alert)
+    assert len(summary2.new_drafts) == 0
+    db.close()
+
+
+async def test_telegram_share_link_edit_and_publish(tmp_path: Path, monkeypatch) -> None:
+    settings = _settings(tmp_path)
+    db = Database(settings.db_file)
+    publisher = FacebookPagePublisher("page1", "tok", dry_run=True)
+    monitor = SourceMonitorService(settings, db, publisher)
+    ctrl = TelegramController(settings, db, publisher, monitor)
+
+    async def fake_extract_web(url: str):
+        return ExtractedContent(
+            external_id="url:nota99",
+            source_name="El Diario",
+            source_url=url,
+            title="Nota compartida",
+            body="Contenido breve.",
+            link_url=url,
+        )
+
+    monkeypatch.setattr("bootfpub.bot.telegram_bot.extract_web_article", fake_extract_web)
+
+    sent_bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=501)),
+        send_photo=AsyncMock(return_value=SimpleNamespace(message_id=502)),
+    )
+    wait_msg = SimpleNamespace(delete=AsyncMock(), edit_text=AsyncMock())
+    msg = SimpleNamespace(
+        chat_id=42,
+        message_id=10,
+        text="Checa esto https://eldiario.test/nota-99",
+        reply_text=AsyncMock(return_value=wait_msg),
+    )
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=42),
+        effective_message=msg,
+    )
+    context = SimpleNamespace(bot=sent_bot)
+
+    await ctrl.handle_text_message(update, context)
+    drafts = db.list_drafts(status=DraftStatus.PENDING)
+    assert len(drafts) == 1
+    draft = drafts[0]
+    assert "Checa esto" in draft.caption
+    assert "Nota compartida" in draft.caption
+    sent_bot.send_message.assert_awaited_once()
+
+    # Simular clic en Editar texto
+    edit_query = SimpleNamespace(
+        data=f"edit:{draft.id}",
+        answer=AsyncMock(),
+        message=SimpleNamespace(reply_text=AsyncMock()),
+    )
+    await ctrl.handle_callback(
+        SimpleNamespace(effective_user=SimpleNamespace(id=42), callback_query=edit_query),
+        context,
+    )
+    assert db.get_editing_draft_id(42) == draft.id
+
+    # Enviar nuevo texto
+    edit_msg = SimpleNamespace(
+        chat_id=42,
+        message_id=11,
+        text="Texto final corregido",
+        reply_text=AsyncMock(),
+    )
+    await ctrl.handle_text_message(
+        SimpleNamespace(effective_user=SimpleNamespace(id=42), effective_message=edit_msg),
+        context,
+    )
+    assert db.get_draft(draft.id).caption == "Texto final corregido"
+
+    # Simular clic en Publicar en FB
+    pub_query = SimpleNamespace(
+        data=f"pub:{draft.id}",
+        answer=AsyncMock(),
+        message=SimpleNamespace(photo=None),
+        edit_message_text=AsyncMock(),
+    )
+    await ctrl.handle_callback(
+        SimpleNamespace(effective_user=SimpleNamespace(id=42), callback_query=pub_query),
+        context,
+    )
+    published = db.get_draft(draft.id)
+    assert published.status == DraftStatus.PUBLISHED
+    assert published.fb_post_id == f"dryrun_page1_{draft.id}"
+    db.close()

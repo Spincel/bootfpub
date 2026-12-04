@@ -1,0 +1,572 @@
+"""Controlador del Bot de Telegram para enviar links, editar textos y aprobar publicaciones."""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+from typing import Any
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    Application,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
+
+from bootfpub.config import Settings
+from bootfpub.db import Database
+from bootfpub.extractors.fb_scraper import (
+    FacebookAuthRequiredError,
+    extract_single_facebook_post,
+)
+from bootfpub.extractors.web_article import (
+    canonicalize_url,
+    extract_urls_from_text,
+    extract_web_article,
+    is_facebook_url,
+    make_external_id,
+)
+from bootfpub.models import DraftPost, DraftStatus, ExtractedContent, SourceType
+from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.scheduler import SourceMonitorService
+
+logger = logging.getLogger(__name__)
+
+
+def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
+    """Construye los botones de acción para un borrador pendiente."""
+    rows: list[list[InlineKeyboardButton]] = [
+        [
+            InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
+            InlineKeyboardButton("✏️ Editar texto", callback_data=f"edit:{draft.id}"),
+        ],
+        [
+            InlineKeyboardButton("🗑 Descartar", callback_data=f"disc:{draft.id}"),
+        ],
+    ]
+    if draft.link_url:
+        rows.append([InlineKeyboardButton("🔗 Ver nota original", url=draft.link_url)])
+    return InlineKeyboardMarkup(rows)
+
+
+def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
+    """Formatea el texto de vista previa enviado a Telegram."""
+    mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
+    header = f"{mode_tag}📰 Borrador #{draft.id} · Fuente: {draft.source_name}"
+    media_info: list[str] = []
+    if draft.local_media_paths:
+        media_info.append(f"🖼 Imágenes descargadas: {len(draft.local_media_paths)}")
+    elif draft.image_urls:
+        media_info.append(f"🖼 Imagen detectada: {draft.image_urls[0]}")
+    if draft.link_url:
+        media_info.append(f"🔗 Enlace: {draft.link_url}")
+
+    caption_preview = draft.caption.strip() or "(Sin texto todavía. Usa 'Editar texto' para escribir uno)"
+    if len(caption_preview) > 3000:
+        caption_preview = f"{caption_preview[:2997]}..."
+
+    sections = [header, caption_preview]
+    if media_info:
+        sections.append("\n".join(media_info))
+    return "\n\n".join(sections)
+
+
+class TelegramController:
+    """Maneja comandos, mensajes compartidos, fotos y aprobaciones en Telegram."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        db: Database,
+        publisher: FacebookPagePublisher,
+        monitor: SourceMonitorService,
+    ) -> None:
+        self.settings = settings
+        self.db = db
+        self.publisher = publisher
+        self.monitor = monitor
+
+    def is_authorized(self, user_id: int | None) -> bool:
+        """Verifica si el usuario está en la lista blanca de administradores."""
+        if user_id is None:
+            return False
+        if not self.settings.telegram_allowed_user_ids:
+            return False
+        return user_id in self.settings.telegram_allowed_user_ids
+
+    async def _reject_unauthorized(self, update: Update) -> None:
+        user_id = update.effective_user.id if update.effective_user else "desconocido"
+        msg = (
+            f"⛔ No tienes permiso para usar este bot.\n"
+            f"Tu ID de usuario en Telegram es: {user_id}\n"
+            f"Agrégalo en TELEGRAM_ALLOWED_USER_IDS dentro del archivo .env si eres el administrador."
+        )
+        if update.effective_message:
+            await update.effective_message.reply_text(msg)
+
+    async def send_draft_preview(
+        self,
+        bot: Any,
+        chat_id: int,
+        draft: DraftPost,
+    ) -> None:
+        """Envía el borrador a Telegram con su imagen (si hay) y botones de aprobación."""
+        text = format_draft_preview(draft, self.settings.dry_run)
+        keyboard = build_draft_keyboard(draft)
+
+        sent_msg = None
+        local_photo = next((Path(p) for p in draft.local_media_paths if Path(p).is_file()), None)
+        if local_photo and len(text) <= 1000:
+            try:
+                with local_photo.open("rb") as fh:
+                    sent_msg = await bot.send_photo(
+                        chat_id=chat_id,
+                        photo=fh,
+                        caption=text,
+                        reply_markup=keyboard,
+                    )
+            except Exception as exc:
+                logger.warning("No se pudo enviar foto local a Telegram (%s): %s", local_photo, exc)
+
+        if sent_msg is None and draft.image_urls and len(text) <= 1000 and not local_photo:
+            try:
+                sent_msg = await bot.send_photo(
+                    chat_id=chat_id,
+                    photo=draft.image_urls[0],
+                    caption=text,
+                    reply_markup=keyboard,
+                )
+            except Exception as exc:
+                logger.warning("No se pudo enviar URL de foto a Telegram (%s): %s", draft.image_urls[0], exc)
+
+        if sent_msg is None:
+            sent_msg = await bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_markup=keyboard,
+                disable_web_page_preview=False,
+            )
+
+        self.db.set_draft_telegram_message(draft.id, chat_id, sent_msg.message_id)
+
+    # --- Comandos ---
+
+    async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+
+        mode = "PRUEBA (DRY_RUN=true)" if self.settings.dry_run else "PRODUCCIÓN (publica en FB)"
+        text = (
+            f"👋 Bot listo para gestionar tu Página de Facebook.\n"
+            f"Estado actual: {mode}\n\n"
+            "📌 Cómo compartir contenido al instante:\n"
+            "• Envíame cualquier link de noticia o publicación de Facebook.\n"
+            "• Envíame una foto con texto (o reenvía un mensaje).\n"
+            "• Envíame texto plano para crear una publicación directa.\n\n"
+            "🛠 Comandos de monitoreo:\n"
+            "/fuentes — Ver perfiles/páginas/RSS monitoreados\n"
+            "/agregar_fb Nombre | https://facebook.com/... — Agregar perfil o página FB\n"
+            "/agregar_rss Nombre | https://sitio.com/rss — Agregar feed RSS\n"
+            "/pausar <id> | /activar <id> | /eliminar <id> — Gestionar fuentes\n"
+            "/revisar — Buscar notas nuevas ahora mismo\n"
+            "/pendientes — Ver cola de borradores sin publicar\n"
+            "/cancelar — Cancelar edición de texto actual"
+        )
+        await update.effective_message.reply_text(text)
+
+    async def cmd_sources(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        sources = self.db.list_sources()
+        if not sources:
+            await update.effective_message.reply_text(
+                "No hay fuentes configuradas todavía.\n"
+                "Usa:\n"
+                "/agregar_fb El Universal | https://www.facebook.com/ElUniversalOnline\n"
+                "/agregar_rss Mi Medio | https://ejemplo.com/rss.xml"
+            )
+            return
+        lines = ["📚 Fuentes configuradas:"]
+        for src in sources:
+            state = "✅ Activa" if src.enabled else "⏸ Pausada"
+            last = src.last_checked_at or "nunca"
+            lines.append(f"#{src.id} [{src.source_type.value.upper()}] {src.name} — {state}\n   {src.url}\n   Última revisión: {last}")
+        await update.effective_message.reply_text("\n".join(lines))
+
+    async def _add_source_common(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        source_type: SourceType,
+        usage_hint: str,
+    ) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+
+        raw_args = " ".join(context.args or []).strip()
+        if "|" in raw_args:
+            name_part, url_part = [p.strip() for p in raw_args.split("|", 1)]
+        else:
+            urls = extract_urls_from_text(raw_args)
+            if not urls:
+                await update.effective_message.reply_text(f"Uso correcto:\n{usage_hint}")
+                return
+            url_part = urls[0]
+            name_part = raw_args.replace(url_part, "").strip() or url_part
+
+        if not url_part.startswith("http"):
+            await update.effective_message.reply_text(f"La URL debe empezar con http:// o https://\n{usage_hint}")
+            return
+
+        existing = self.db.get_source_by_url(url_part)
+        if existing:
+            await update.effective_message.reply_text(
+                f"Esa URL ya existe como fuente #{existing.id} ({existing.name})."
+            )
+            return
+
+        src = self.db.add_source(name=name_part, source_type=source_type, url=url_part)
+        await update.effective_message.reply_text(
+            f"✅ Fuente #{src.id} agregada ({src.source_type.value}): {src.name}\n{src.url}"
+        )
+
+    async def cmd_add_fb(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._add_source_common(
+            update,
+            context,
+            SourceType.FACEBOOK,
+            "/agregar_fb Nombre del Medio | https://www.facebook.com/pagina",
+        )
+
+    async def cmd_add_rss(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self._add_source_common(
+            update,
+            context,
+            SourceType.RSS,
+            "/agregar_rss Nombre del Medio | https://sitio.com/rss",
+        )
+
+    async def cmd_toggle_source(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        enabled: bool,
+    ) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        if not context.args or not context.args[0].isdigit():
+            await update.effective_message.reply_text("Indica el ID numérico de la fuente. Ej: /pausar 1")
+            return
+        src_id = int(context.args[0])
+        if not self.db.toggle_source(src_id, enabled):
+            await update.effective_message.reply_text(f"No encontré la fuente #{src_id}.")
+            return
+        verb = "activada" if enabled else "pausada"
+        await update.effective_message.reply_text(f"✅ Fuente #{src_id} {verb}.")
+
+    async def cmd_pause_source(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.cmd_toggle_source(update, context, enabled=False)
+
+    async def cmd_enable_source(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        await self.cmd_toggle_source(update, context, enabled=True)
+
+    async def cmd_delete_source(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        if not context.args or not context.args[0].isdigit():
+            await update.effective_message.reply_text("Indica el ID numérico de la fuente. Ej: /eliminar 1")
+            return
+        src_id = int(context.args[0])
+        if not self.db.delete_source(src_id):
+            await update.effective_message.reply_text(f"No encontré la fuente #{src_id}.")
+            return
+        await update.effective_message.reply_text(f"🗑 Fuente #{src_id} eliminada.")
+
+    async def cmd_check_now(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        chat_id = update.effective_chat.id
+        status_msg = await update.effective_message.reply_text("🔎 Revisando fuentes activas...")
+
+        async def notify_draft(draft: DraftPost) -> None:
+            await self.send_draft_preview(context.bot, chat_id, draft)
+
+        async def notify_alert(text: str) -> None:
+            await context.bot.send_message(chat_id=chat_id, text=text)
+
+        summary = await self.monitor.poll_all_sources(
+            on_new_draft=notify_draft,
+            on_alert=notify_alert,
+        )
+        await status_msg.edit_text(
+            f"✅ Revisión completa.\n"
+            f"• Fuentes revisadas: {summary.checked_sources}\n"
+            f"• Nuevos borradores: {len(summary.new_drafts)}\n"
+            f"• Publicados auto: {len(summary.auto_published)}\n"
+            f"• Errores: {len(summary.errors)}"
+        )
+
+    async def cmd_queue(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        pending = self.db.list_drafts(status=DraftStatus.PENDING, limit=10)
+        if not pending:
+            await update.effective_message.reply_text("🎉 No tienes borradores pendientes por aprobar.")
+            return
+        chat_id = update.effective_chat.id
+        for draft in reversed(pending):
+            await self.send_draft_preview(context.bot, chat_id, draft)
+
+    async def cmd_cancel(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        user_id = update.effective_user.id
+        self.db.clear_editing_draft(user_id)
+        await update.effective_message.reply_text("Edición cancelada.")
+
+    # --- Mensajes directos (links, fotos, texto) ---
+
+    async def handle_photo_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+
+        msg = update.effective_message
+        photo = msg.photo[-1]
+        tg_file = await context.bot.get_file(photo.file_id)
+        self.settings.downloads_path.mkdir(parents=True, exist_ok=True)
+        local_path = self.settings.downloads_path / f"tg_{msg.chat_id}_{msg.message_id}.jpg"
+        await tg_file.download_to_drive(custom_path=str(local_path))
+
+        caption_text = (msg.caption or "").strip()
+        urls = extract_urls_from_text(caption_text)
+        content = ExtractedContent(
+            external_id=make_external_id("tgphoto", f"{msg.chat_id}:{msg.message_id}"),
+            source_name="Telegram",
+            body=caption_text,
+            link_url=canonicalize_url(urls[0]) if urls else None,
+            local_media_paths=[str(local_path)],
+        )
+        draft = self.db.create_draft(
+            content=content,
+            include_attribution=False,
+            custom_caption=caption_text,
+        )
+        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+
+    async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        user = update.effective_user
+        if not self.is_authorized(user.id if user else None):
+            await self._reject_unauthorized(update)
+            return
+
+        msg = update.effective_message
+        text = (msg.text or "").strip()
+        if not text:
+            return
+
+        # 1. Verificar si el usuario está editando un borrador existente
+        editing_draft_id = self.db.get_editing_draft_id(user.id)
+        if editing_draft_id is not None:
+            updated = self.db.update_draft_caption(editing_draft_id, text)
+            self.db.clear_editing_draft(user.id)
+            if updated:
+                await msg.reply_text(f"✏️ Texto actualizado para borrador #{updated.id}.")
+                await self.send_draft_preview(context.bot, msg.chat_id, updated)
+            else:
+                await msg.reply_text("El borrador ya no existe.")
+            return
+
+        # 2. Detectar si el mensaje contiene una o más URLs
+        urls = extract_urls_from_text(text)
+        if urls:
+            target_url = urls[0]
+            user_note = text.replace(target_url, "").strip()
+            wait_msg = await msg.reply_text("⏳ Extrayendo información del enlace...")
+            try:
+                content = await self._extract_from_shared_url(target_url)
+            except FacebookAuthRequiredError as exc:
+                await wait_msg.edit_text(f"⚠️ {exc}")
+                return
+            except Exception as exc:
+                logger.exception("Error extrayendo URL compartida: %s", target_url)
+                await wait_msg.edit_text(f"❌ No pude leer el enlace: {exc}")
+                return
+
+            if self.db.has_external_id(content.external_id):
+                # Permitir volver a compartir desde Telegram agregando sufijo de mensaje único
+                content.external_id = make_external_id(
+                    "tglink",
+                    f"{msg.chat_id}:{msg.message_id}:{content.external_id}",
+                )
+
+            custom_caption = None
+            if user_note:
+                generated = content.build_caption(self.settings.include_source_attribution)
+                custom_caption = f"{user_note}\n\n{generated}".strip()
+
+            draft = self.db.create_draft(
+                content=content,
+                include_attribution=self.settings.include_source_attribution,
+                custom_caption=custom_caption,
+            )
+            await wait_msg.delete()
+            await self.send_draft_preview(context.bot, msg.chat_id, draft)
+            return
+
+        # 3. Texto plano sin enlaces: crear borrador directo
+        content = ExtractedContent(
+            external_id=make_external_id("tgtext", f"{msg.chat_id}:{msg.message_id}"),
+            source_name="Telegram",
+            body=text,
+        )
+        draft = self.db.create_draft(
+            content=content,
+            include_attribution=False,
+            custom_caption=text,
+        )
+        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+
+    async def _extract_from_shared_url(self, url: str) -> ExtractedContent:
+        if is_facebook_url(url):
+            return await extract_single_facebook_post(
+                post_url=url,
+                storage_state_path=self.settings.fb_session_path,
+                downloads_dir=self.settings.downloads_path,
+                headless=self.settings.fb_headless,
+            )
+        return await extract_web_article(url)
+
+    # --- Botones inline ---
+
+    async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query or not query.data:
+            return
+        user_id = update.effective_user.id if update.effective_user else None
+        if not self.is_authorized(user_id):
+            await query.answer("No autorizado", show_alert=True)
+            return
+
+        action, raw_id = query.data.split(":", 1)
+        draft_id = int(raw_id)
+        draft = self.db.get_draft(draft_id)
+        if not draft:
+            await query.answer("Borrador no encontrado", show_alert=True)
+            return
+
+        if action == "disc":
+            self.db.mark_draft_discarded(draft_id)
+            await query.answer("Descartado")
+            await self._update_message_status(query, f"🗑 Borrador #{draft_id} descartado.")
+            return
+
+        if action == "edit":
+            assert user_id is not None
+            self.db.set_editing_draft(user_id, draft_id)
+            await query.answer("Envía el nuevo texto")
+            await query.message.reply_text(
+                f"✏️ Envíame el nuevo texto para el borrador #{draft_id} (o /cancelar para salir)."
+            )
+            return
+
+        if action == "pub":
+            await query.answer("Publicando en Facebook...")
+            try:
+                fb_post_id = await self.publisher.publish_draft(draft)
+            except FacebookPublishError as exc:
+                self.db.mark_draft_failed(draft_id, str(exc))
+                await query.message.reply_text(f"❌ Error publicando #{draft_id}: {exc}")
+                return
+
+            self.db.mark_draft_published(draft_id, fb_post_id)
+            label = "🧪 Simulado (DRY_RUN)" if self.settings.dry_run else "✅ Publicado en Facebook"
+            await self._update_message_status(
+                query,
+                f"{label}\nBorrador #{draft_id} → Post ID: {fb_post_id}",
+            )
+
+    @staticmethod
+    async def _update_message_status(query: Any, status_text: str) -> None:
+        if query.message and query.message.photo:
+            await query.edit_message_caption(caption=status_text, reply_markup=None)
+        elif query.message:
+            await query.edit_message_text(text=status_text, reply_markup=None)
+
+    # --- Job periódico ---
+
+    async def scheduled_poll_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat_id = self.settings.telegram_admin_chat_id
+        if not chat_id and self.settings.telegram_allowed_user_ids:
+            chat_id = self.settings.telegram_allowed_user_ids[0]
+        if not chat_id:
+            logger.info("Polling ejecutado sin TELEGRAM_ADMIN_CHAT_ID configurado.")
+            await self.monitor.poll_all_sources()
+            return
+
+        async def notify_draft(draft: DraftPost) -> None:
+            await self.send_draft_preview(context.bot, chat_id, draft)
+
+        async def notify_alert(text: str) -> None:
+            await context.bot.send_message(chat_id=chat_id, text=text)
+
+        await self.monitor.poll_all_sources(
+            on_new_draft=notify_draft,
+            on_alert=notify_alert,
+        )
+
+
+def build_application(
+    settings: Settings,
+    db: Database,
+    publisher: FacebookPagePublisher,
+    monitor: SourceMonitorService,
+) -> Application:
+    """Construye la aplicación de python-telegram-bot con handlers y scheduler."""
+    if not settings.telegram_bot_token:
+        raise ValueError("Falta TELEGRAM_BOT_TOKEN en el archivo .env.")
+
+    controller = TelegramController(
+        settings=settings,
+        db=db,
+        publisher=publisher,
+        monitor=monitor,
+    )
+
+    app = Application.builder().token(settings.telegram_bot_token).build()
+    app.bot_data["controller"] = controller
+
+    app.add_handler(CommandHandler(["start", "help"], controller.cmd_start))
+    app.add_handler(CommandHandler(["fuentes", "sources"], controller.cmd_sources))
+    app.add_handler(CommandHandler(["agregar_fb", "addfb"], controller.cmd_add_fb))
+    app.add_handler(CommandHandler(["agregar_rss", "addrss"], controller.cmd_add_rss))
+    app.add_handler(CommandHandler(["pausar", "pause"], controller.cmd_pause_source))
+    app.add_handler(CommandHandler(["activar", "enable"], controller.cmd_enable_source))
+    app.add_handler(CommandHandler(["eliminar", "delete"], controller.cmd_delete_source))
+    app.add_handler(CommandHandler(["revisar", "check"], controller.cmd_check_now))
+    app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
+    app.add_handler(CommandHandler(["cancelar", "cancel"], controller.cmd_cancel))
+
+    app.add_handler(CallbackQueryHandler(controller.handle_callback))
+    app.add_handler(MessageHandler(filters.PHOTO, controller.handle_photo_message))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, controller.handle_text_message))
+
+    if app.job_queue and settings.poll_interval_minutes > 0:
+        app.job_queue.run_repeating(
+            controller.scheduled_poll_job,
+            interval=settings.poll_interval_minutes * 60,
+            first=20,
+        )
+
+    return app
