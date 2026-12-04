@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from urllib.parse import urlencode
@@ -19,6 +20,7 @@ from bootfpub.extractors.source_discovery import (
 )
 from bootfpub.models import DraftPost, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.web_exporter import WebPortalExporter
 from bootfpub.scheduler import SourceMonitorService
 from bootfpub.web.templates import render_dashboard
 
@@ -43,6 +45,7 @@ def create_web_app(
     monitor: SourceMonitorService,
     telegram_controller: Any = None,
     telegram_bot: Any = None,
+    web_exporter: WebPortalExporter | None = None,
 ) -> Starlette:
     """Construye la app web local conectada a la base de datos y servicios de bootfpub."""
 
@@ -229,8 +232,16 @@ def create_web_app(
             return _redirect_with_flash(f"Error publicando #{draft_id}: {exc}", "error")
 
         db.mark_draft_published(draft_id, fb_id)
+        if web_exporter:
+            asyncio.create_task(web_exporter.sync_and_push(f"feat: publicar nota #{draft_id}"))
         label = "Simulado (DRY_RUN)" if settings.dry_run else "Publicado en Facebook"
         return _redirect_with_flash(f"{label}: borrador #{draft_id} -> {fb_id}")
+
+    async def sync_portal(request: Request) -> RedirectResponse:
+        if not web_exporter:
+            return _redirect_with_flash("Exportador web no configurado.", "error")
+        res = await web_exporter.sync_and_push("chore: sincronización manual desde panel web")
+        return _redirect_with_flash(res.message)
 
     async def discard_draft(request: Request) -> RedirectResponse:
         draft_id = int(request.path_params["draft_id"])
@@ -257,6 +268,7 @@ def create_web_app(
         Route("/", dashboard, methods=["GET"]),
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
+        Route("/portal/sync", sync_portal, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
         Route("/sources/{source_id:int}/attribution", toggle_attribution, methods=["POST"]),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from bootfpub.models import (
     SourceType,
 )
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.web_exporter import WebPortalExporter
 from bootfpub.scheduler import SourceMonitorService
 
 logger = logging.getLogger(__name__)
@@ -133,11 +135,13 @@ class TelegramController:
         db: Database,
         publisher: FacebookPagePublisher,
         monitor: SourceMonitorService,
+        web_exporter: WebPortalExporter | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.publisher = publisher
         self.monitor = monitor
+        self.web_exporter = web_exporter
 
     def is_authorized(self, user_id: int | None) -> bool:
         """Verifica si el usuario está en la lista blanca de administradores."""
@@ -708,6 +712,8 @@ class TelegramController:
                 return
 
             self.db.mark_draft_published(draft_id, fb_post_id)
+            if self.web_exporter:
+                asyncio.create_task(self.web_exporter.sync_and_push(f"feat: publicar nota #{draft_id}"))
             label = "🧪 Simulado (DRY_RUN)" if self.settings.dry_run else "✅ Publicado en Facebook"
             await self._update_message_status(
                 query,
@@ -743,12 +749,31 @@ class TelegramController:
             on_alert=notify_alert,
         )
 
+    async def cmd_sync_web(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        if not self.web_exporter:
+            await update.effective_message.reply_text("Exportador web no configurado.")
+            return
+        wait_msg = await update.effective_message.reply_text("🔄 Sincronizando portal web...")
+        res = await self.web_exporter.sync_and_push("chore: sincronización manual desde Telegram")
+        await wait_msg.edit_text(f"🌐 {res.message}")
+
+    async def scheduled_web_sync_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.web_exporter:
+            return
+        res = await self.web_exporter.sync_and_push("chore: sincronización programada del portal web")
+        if res.committed or res.pushed:
+            logger.info("Web sync: %s", res.message)
+
 
 def build_application(
     settings: Settings,
     db: Database,
     publisher: FacebookPagePublisher,
     monitor: SourceMonitorService,
+    web_exporter: WebPortalExporter | None = None,
 ) -> Application:
     """Construye la aplicación de python-telegram-bot con handlers y scheduler."""
     if not settings.telegram_bot_token:
@@ -759,6 +784,7 @@ def build_application(
         db=db,
         publisher=publisher,
         monitor=monitor,
+        web_exporter=web_exporter,
     )
 
     app = (
@@ -782,6 +808,7 @@ def build_application(
     app.add_handler(CommandHandler(["revisar", "check"], controller.cmd_check_now))
     app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
     app.add_handler(CommandHandler(["redactar", "write"], controller.cmd_redactar))
+    app.add_handler(CommandHandler(["sincronizar", "syncweb"], controller.cmd_sync_web))
     app.add_handler(CommandHandler(["cancelar", "cancel"], controller.cmd_cancel))
 
     app.add_handler(CallbackQueryHandler(controller.handle_callback))
@@ -794,6 +821,13 @@ def build_application(
             controller.scheduled_poll_job,
             interval=settings.poll_interval_minutes * 60,
             first=20,
+        )
+
+    if app.job_queue and web_exporter and settings.web_sync_interval_minutes > 0:
+        app.job_queue.run_repeating(
+            controller.scheduled_web_sync_job,
+            interval=settings.web_sync_interval_minutes * 60,
+            first=60,
         )
 
     return app

@@ -15,6 +15,7 @@ from bootfpub.extractors.fb_scraper import (
 from bootfpub.extractors.rss_watcher import fetch_rss_entries
 from bootfpub.models import DraftPost, ExtractedContent, Source, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.web_exporter import WebPortalExporter
 
 logger = logging.getLogger(__name__)
 
@@ -40,10 +41,12 @@ class SourceMonitorService:
         settings: Settings,
         db: Database,
         publisher: FacebookPagePublisher,
+        web_exporter: WebPortalExporter | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.publisher = publisher
+        self.web_exporter = web_exporter
 
     async def fetch_source_items(self, source: Source) -> list[ExtractedContent]:
         """Obtiene publicaciones recientes de una fuente según su tipo."""
@@ -127,5 +130,8 @@ class SourceMonitorService:
                     summary.new_drafts.append(draft)
                     if on_new_draft:
                         await on_new_draft(draft)
+
+        if summary.auto_published and self.web_exporter:
+            await self.web_exporter.sync_and_push("chore: auto-publicación hacia portal web")
 
         return summary

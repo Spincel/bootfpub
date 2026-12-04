@@ -15,6 +15,7 @@ from bootfpub.db import Database
 from bootfpub.extractors.fb_scraper import interactive_facebook_login
 from bootfpub.models import SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher
+from bootfpub.publishers.web_exporter import WebPortalExporter
 from bootfpub.scheduler import SourceMonitorService
 from bootfpub.web.app import create_web_app
 
@@ -26,7 +27,9 @@ def _configure_logging() -> None:
     )
 
 
-def _build_services(settings: Settings) -> tuple[Database, FacebookPagePublisher, SourceMonitorService]:
+def _build_services(
+    settings: Settings,
+) -> tuple[Database, FacebookPagePublisher, WebPortalExporter, SourceMonitorService]:
     settings.ensure_directories()
     db = Database(settings.db_file)
     publisher = FacebookPagePublisher(
@@ -35,18 +38,25 @@ def _build_services(settings: Settings) -> tuple[Database, FacebookPagePublisher
         api_version=settings.fb_graph_api_version,
         dry_run=settings.dry_run,
     )
-    monitor = SourceMonitorService(settings=settings, db=db, publisher=publisher)
-    return db, publisher, monitor
+    web_exporter = WebPortalExporter(settings=settings, db=db)
+    monitor = SourceMonitorService(
+        settings=settings,
+        db=db,
+        publisher=publisher,
+        web_exporter=web_exporter,
+    )
+    return db, publisher, web_exporter, monitor
 
 
 async def _run_bot_and_web(
     settings: Settings,
     db: Database,
     publisher: FacebookPagePublisher,
+    web_exporter: WebPortalExporter,
     monitor: SourceMonitorService,
 ) -> None:
     """Ejecuta el bot de Telegram (polling + scheduler) junto con el panel web local."""
-    app = build_application(settings, db, publisher, monitor)
+    app = build_application(settings, db, publisher, monitor, web_exporter=web_exporter)
     controller = app.bot_data.get("controller")
 
     if not settings.web_enabled:
@@ -68,6 +78,7 @@ async def _run_bot_and_web(
         monitor=monitor,
         telegram_controller=controller,
         telegram_bot=app.bot,
+        web_exporter=web_exporter,
     )
     uvi_config = uvicorn.Config(
         web_app,
@@ -102,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("run-web", help="Inicia únicamente el panel web local.")
     sub.add_parser("login-fb", help="Abre Chromium para iniciar sesión manualmente en Facebook.")
     sub.add_parser("check-once", help="Revisa todas las fuentes activas una sola vez y guarda borradores.")
+    sub.add_parser("sync-web", help="Exporta notas publicadas al repositorio web y hace git push.")
 
     add_src = sub.add_parser("add-source", help="Agrega una fuente RSS o de Facebook desde CLI.")
     add_src.add_argument("type", choices=["facebook", "rss"], help="Tipo de fuente")
@@ -117,7 +129,7 @@ def main(argv: list[str] | None = None) -> int:
         asyncio.run(interactive_facebook_login(settings.fb_session_path))
         return 0
 
-    db, publisher, monitor = _build_services(settings)
+    db, publisher, web_exporter, monitor = _build_services(settings)
     try:
         if args.command == "add-source":
             src = db.add_source(
@@ -150,15 +162,26 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"ERROR: {err}", file=sys.stderr)
             return 0
 
+        if args.command == "sync-web":
+            res = asyncio.run(web_exporter.sync_and_push("chore: sincronización manual desde CLI"))
+            print(res.message)
+            return 0
+
         if args.command == "run-web":
-            web_app = create_web_app(settings=settings, db=db, publisher=publisher, monitor=monitor)
+            web_app = create_web_app(
+                settings=settings,
+                db=db,
+                publisher=publisher,
+                monitor=monitor,
+                web_exporter=web_exporter,
+            )
             print(f"[bootfpub] Panel web iniciado en http://{settings.web_host}:{settings.web_port}")
             uvicorn.run(web_app, host=settings.web_host, port=settings.web_port, log_level="warning")
             return 0
 
         if args.command == "run-bot":
             print(f"[bootfpub] Bot iniciado (DRY_RUN={settings.dry_run}). Presiona Ctrl+C para detener.")
-            asyncio.run(_run_bot_and_web(settings, db, publisher, monitor))
+            asyncio.run(_run_bot_and_web(settings, db, publisher, web_exporter, monitor))
             return 0
     finally:
         db.close()

@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     include_source_attribution: bool = False
     page_slogan: str = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
 
+    web_repo_path: str = "../zumbidoinformativo-web"
+    web_site_domain: str = "https://zumbidoinformativo.online"
+    web_auto_push: bool = True
+    web_sync_interval_minutes: int = 30
+
     @field_validator("telegram_allowed_user_ids", mode="before")
     @classmethod
     def parse_allowed_user_ids(cls, value: object) -> list[int]:

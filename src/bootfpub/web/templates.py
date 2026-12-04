@@ -409,9 +409,14 @@ def render_dashboard(
     <section class="panel" aria-labelledby="sources-heading">
       <div class="section-head">
         <h2 id="sources-heading">Páginas y medios monitoreados</h2>
-        <form action="/sources/check" method="POST">
-          <button type="submit" class="primary">Revisar todas ahora</button>
-        </form>
+        <div class="btn-row">
+          <form action="/sources/check" method="POST">
+            <button type="submit" class="primary">Revisar todas ahora</button>
+          </form>
+          <form action="/portal/sync" method="POST">
+            <button type="submit">Sincronizar portal web</button>
+          </form>
+        </div>
       </div>
       {sources_rows}
     </section>
