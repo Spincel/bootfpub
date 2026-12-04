@@ -172,3 +172,26 @@ async def test_telegram_share_link_edit_and_publish(tmp_path: Path, monkeypatch)
     assert published.status == DraftStatus.PUBLISHED
     assert published.fb_post_id == f"dryrun_page1_{draft.id}"
     db.close()
+
+
+async def test_telegram_redactar_command(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    db = Database(settings.db_file)
+    publisher = FacebookPagePublisher("page1", "tok", dry_run=True)
+    monitor = SourceMonitorService(settings, db, publisher)
+    ctrl = TelegramController(settings, db, publisher, monitor)
+
+    sent_bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=701)),
+    )
+    msg = SimpleNamespace(chat_id=42, message_id=20, reply_text=AsyncMock())
+    update = SimpleNamespace(effective_user=SimpleNamespace(id=42), effective_message=msg)
+    context = SimpleNamespace(bot=sent_bot, args=["leyenda", "El", "puente", "antiguo", "de", "Nayarit."])
+
+    await ctrl.cmd_redactar(update, context)
+    drafts = db.list_drafts(status=DraftStatus.PENDING)
+    assert len(drafts) == 1
+    assert drafts[0].category.value == "leyenda"
+    assert "Zumbido Informativo" in drafts[0].caption
+    sent_bot.send_message.assert_awaited_once()
+    db.close()

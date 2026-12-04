@@ -46,6 +46,21 @@ from bootfpub.scheduler import SourceMonitorService
 
 logger = logging.getLogger(__name__)
 
+_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+
+
+def _parse_category_prefix(raw_text: str) -> tuple[PostCategory | None, str]:
+    """Si el texto inicia con 'leyenda:', 'deportes ', etc., extrae la categoría."""
+    stripped = raw_text.strip()
+    if not stripped:
+        return None, ""
+    first, *rest = stripped.split(maxsplit=1)
+    candidate = first.rstrip(":").lower()
+    valid = {c.value for c in PostCategory if c != PostCategory.AUTO}
+    if candidate in valid and rest:
+        return PostCategory(candidate), rest[0].strip()
+    return None, stripped
+
 
 def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
     """Construye los botones de acción y enfoque para un borrador pendiente."""
@@ -144,8 +159,24 @@ class TelegramController:
         keyboard = build_draft_keyboard(draft)
 
         sent_msg = None
-        local_photo = next((Path(p) for p in draft.local_media_paths if Path(p).is_file()), None)
-        if local_photo and len(text) <= 1000:
+        existing_local = [Path(p) for p in draft.local_media_paths if Path(p).is_file()]
+        local_video = next((p for p in existing_local if p.suffix.lower() in _VIDEO_EXTENSIONS), None)
+        local_photo = next((p for p in existing_local if p.suffix.lower() not in _VIDEO_EXTENSIONS), None)
+
+        if local_video and len(text) <= 1000:
+            try:
+                with local_video.open("rb") as fh:
+                    sent_msg = await bot.send_video(
+                        chat_id=chat_id,
+                        video=fh,
+                        caption=text,
+                        reply_markup=keyboard,
+                        supports_streaming=True,
+                    )
+            except Exception as exc:
+                logger.warning("No se pudo enviar video local a Telegram (%s): %s", local_video, exc)
+
+        if sent_msg is None and local_photo and len(text) <= 1000:
             try:
                 with local_photo.open("rb") as fh:
                     sent_msg = await bot.send_photo(
@@ -191,8 +222,8 @@ class TelegramController:
             f"Estado actual: {mode}\n\n"
             "📌 Cómo compartir contenido al instante:\n"
             "• Envíame cualquier link de noticia o publicación de Facebook.\n"
-            "• Envíame una foto con texto (o reenvía un mensaje).\n"
-            "• Envíame texto plano para crear una publicación directa.\n\n"
+            "• Envíame una foto o video con tus apuntes (y lo redacto con estilo serio).\n"
+            "• Envíame texto o usa /redactar <tema> para armar una nota desde cero.\n\n"
             "🛠 Comandos de monitoreo:\n"
             "/fuentes — Ver perfiles/páginas/RSS monitoreados\n"
             "/agregar https://... — Agregar fuente detectando nombre y tipo solo con el link\n"
@@ -411,17 +442,84 @@ class TelegramController:
 
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
+        chosen_cat, clean_body = _parse_category_prefix(caption_text)
         content = ExtractedContent(
             external_id=make_external_id("tgphoto", f"{msg.chat_id}:{msg.message_id}"),
             source_name="Telegram",
-            body=caption_text,
+            body=clean_body,
             link_url=canonicalize_url(urls[0]) if urls else None,
             local_media_paths=[str(local_path)],
         )
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
-            custom_caption=caption_text,
+            custom_caption="" if not clean_body else None,
+            category=chosen_cat,
+            slogan=self.settings.page_slogan,
+        )
+        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+
+    async def handle_video_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+
+        msg = update.effective_message
+        video = msg.video
+        wait_msg = await msg.reply_text("⏳ Descargando video y preparando borrador...")
+        try:
+            tg_file = await context.bot.get_file(video.file_id)
+            self.settings.downloads_path.mkdir(parents=True, exist_ok=True)
+            local_path = self.settings.downloads_path / f"tg_{msg.chat_id}_{msg.message_id}.mp4"
+            await tg_file.download_to_drive(custom_path=str(local_path))
+        except Exception as exc:
+            await wait_msg.edit_text(
+                f"❌ No pude descargar el video (Telegram permite bots hasta 20 MB): {exc}"
+            )
+            return
+
+        caption_text = (msg.caption or "").strip()
+        urls = extract_urls_from_text(caption_text)
+        chosen_cat, clean_body = _parse_category_prefix(caption_text)
+        content = ExtractedContent(
+            external_id=make_external_id("tgvideo", f"{msg.chat_id}:{msg.message_id}"),
+            source_name="Telegram",
+            body=clean_body,
+            link_url=canonicalize_url(urls[0]) if urls else None,
+            local_media_paths=[str(local_path)],
+        )
+        draft = self.db.create_draft(
+            content=content,
+            include_attribution=False,
+            custom_caption="" if not clean_body else None,
+            category=chosen_cat,
+            slogan=self.settings.page_slogan,
+        )
+        await wait_msg.delete()
+        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+
+    async def cmd_redactar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        raw_text = " ".join(context.args or []).strip()
+        if not raw_text:
+            await update.effective_message.reply_text(
+                "Escribe la idea o datos de la nota después del comando.\n"
+                "Ejemplo: /redactar noticia El municipio inauguró hoy la nueva biblioteca..."
+            )
+            return
+        chosen_cat, clean_body = _parse_category_prefix(raw_text)
+        msg = update.effective_message
+        content = ExtractedContent(
+            external_id=make_external_id("tgredact", f"{msg.chat_id}:{msg.message_id}"),
+            source_name="Telegram",
+            body=clean_body,
+        )
+        draft = self.db.create_draft(
+            content=content,
+            include_attribution=False,
+            category=chosen_cat,
             slogan=self.settings.page_slogan,
         )
         await self.send_draft_preview(context.bot, msg.chat_id, draft)
@@ -492,16 +590,17 @@ class TelegramController:
             await self.send_draft_preview(context.bot, msg.chat_id, draft)
             return
 
-        # 3. Texto plano sin enlaces: crear borrador directo
+        # 3. Texto plano sin enlaces: redactar como nota seria con el estilo de la página
+        chosen_cat, clean_body = _parse_category_prefix(text)
         content = ExtractedContent(
             external_id=make_external_id("tgtext", f"{msg.chat_id}:{msg.message_id}"),
             source_name="Telegram",
-            body=text,
+            body=clean_body,
         )
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
-            custom_caption=text,
+            category=chosen_cat,
             slogan=self.settings.page_slogan,
         )
         await self.send_draft_preview(context.bot, msg.chat_id, draft)
@@ -547,7 +646,7 @@ class TelegramController:
                 await query.answer(label)
                 preview = format_draft_preview(updated, self.settings.dry_run)
                 keyboard = build_draft_keyboard(updated)
-                if query.message and query.message.photo:
+                if query.message and (getattr(query.message, "photo", None) or getattr(query.message, "video", None)):
                     await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
                 elif query.message:
                     await query.edit_message_text(text=preview, reply_markup=keyboard)
@@ -569,7 +668,7 @@ class TelegramController:
                 await query.answer(f"Enfoque cambiado a {CATEGORY_LABELS.get(new_cat, new_cat.value)}")
                 preview = format_draft_preview(updated, self.settings.dry_run)
                 keyboard = build_draft_keyboard(updated)
-                if query.message and query.message.photo:
+                if query.message and (getattr(query.message, "photo", None) or getattr(query.message, "video", None)):
                     await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
                 elif query.message:
                     await query.edit_message_text(text=preview, reply_markup=keyboard)
@@ -608,7 +707,7 @@ class TelegramController:
 
     @staticmethod
     async def _update_message_status(query: Any, status_text: str) -> None:
-        if query.message and query.message.photo:
+        if query.message and (getattr(query.message, "photo", None) or getattr(query.message, "video", None)):
             await query.edit_message_caption(caption=status_text, reply_markup=None)
         elif query.message:
             await query.edit_message_text(text=status_text, reply_markup=None)
@@ -673,10 +772,12 @@ def build_application(
     app.add_handler(CommandHandler(["eliminar", "delete"], controller.cmd_delete_source))
     app.add_handler(CommandHandler(["revisar", "check"], controller.cmd_check_now))
     app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
+    app.add_handler(CommandHandler(["redactar", "write"], controller.cmd_redactar))
     app.add_handler(CommandHandler(["cancelar", "cancel"], controller.cmd_cancel))
 
     app.add_handler(CallbackQueryHandler(controller.handle_callback))
     app.add_handler(MessageHandler(filters.PHOTO, controller.handle_photo_message))
+    app.add_handler(MessageHandler(filters.VIDEO, controller.handle_video_message))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, controller.handle_text_message))
 
     if app.job_queue and settings.poll_interval_minutes > 0:

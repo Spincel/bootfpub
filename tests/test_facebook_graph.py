@@ -80,3 +80,19 @@ async def test_publish_raises_graph_error() -> None:
             pub = FacebookPagePublisher("999", "bad_token", dry_run=False, client=client)
             with pytest.raises(FacebookPublishError, match="190"):
                 await pub.publish_draft(_make_draft())
+
+
+async def test_publish_local_video_success(tmp_path: Path) -> None:
+    video_file = tmp_path / "promo.mp4"
+    video_file.write_bytes(b"mp4-bytes")
+
+    with respx.mock(assert_all_called=True) as router:
+        route = router.post("https://graph-video.facebook.com/v22.0/999/videos").mock(
+            return_value=httpx.Response(200, json={"id": "vid_999_1"})
+        )
+        async with httpx.AsyncClient() as client:
+            pub = FacebookPagePublisher("999", "tok_secret", dry_run=False, client=client)
+            draft = _make_draft(local_media_paths=[str(video_file)], link_url=None)
+            post_id = await pub.publish_draft(draft)
+            assert post_id == "vid_999_1"
+            assert route.called

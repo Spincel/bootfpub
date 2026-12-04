@@ -12,6 +12,8 @@ from bootfpub.models import DraftPost
 
 logger = logging.getLogger(__name__)
 
+_VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".webm"}
+
 
 class FacebookPublishError(RuntimeError):
     """Error devuelto por Meta Graph API o por configuración faltante."""
@@ -38,8 +40,12 @@ class FacebookPagePublisher:
     def base_url(self) -> str:
         return f"https://graph.facebook.com/{self.api_version}/{self.page_id}"
 
+    @property
+    def video_base_url(self) -> str:
+        return f"https://graph-video.facebook.com/{self.api_version}/{self.page_id}"
+
     async def publish_draft(self, draft: DraftPost) -> str:
-        """Publica un borrador en la Página de Facebook y devuelve el ID del post."""
+        """Publica un borrador (texto, enlace, fotos o video) en la Página de Facebook."""
         if self.dry_run:
             fake_id = f"dryrun_{self.page_id or 'page'}_{draft.id}"
             logger.info("[DRY_RUN] Simulando publicación de borrador #%s -> %s", draft.id, fake_id)
@@ -51,15 +57,24 @@ class FacebookPagePublisher:
             )
 
         existing_files = [Path(p) for p in draft.local_media_paths if Path(p).is_file()]
+        video_files = [p for p in existing_files if p.suffix.lower() in _VIDEO_EXTENSIONS]
+        image_files = [p for p in existing_files if p.suffix.lower() not in _VIDEO_EXTENSIONS]
         message = self._compose_message(draft)
 
         owns_client = self._external_client is None
-        client = self._external_client or httpx.AsyncClient(timeout=45.0)
+        client = self._external_client or httpx.AsyncClient(timeout=120.0)
         try:
-            if len(existing_files) == 1:
-                return await self._publish_single_local_photo(client, existing_files[0], message)
-            if len(existing_files) > 1:
-                return await self._publish_multi_local_photos(client, existing_files, message)
+            if video_files:
+                return await self._publish_local_video(
+                    client,
+                    video_files[0],
+                    message,
+                    title=draft.title,
+                )
+            if len(image_files) == 1:
+                return await self._publish_single_local_photo(client, image_files[0], message)
+            if len(image_files) > 1:
+                return await self._publish_multi_local_photos(client, image_files, message)
             if draft.link_url and "facebook.com" not in draft.link_url:
                 return await self._publish_link_post(client, message, draft.link_url)
             if draft.image_urls:
@@ -82,9 +97,11 @@ class FacebookPagePublisher:
         endpoint: str,
         data: dict[str, str],
         files: dict[str, tuple[str, bytes, str]] | None = None,
+        use_video_host: bool = False,
     ) -> dict:
         payload = {**data, "access_token": self.access_token}
-        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        root = self.video_base_url if use_video_host else self.base_url
+        url = f"{root}/{endpoint.lstrip('/')}"
         response = await client.post(url, data=payload, files=files)
         try:
             body = response.json()
@@ -176,5 +193,25 @@ class FacebookPagePublisher:
                 "message": message,
                 "attached_media": json.dumps(media_ids),
             },
+        )
+        return str(body.get("id", ""))
+
+    async def _publish_local_video(
+        self,
+        client: httpx.AsyncClient,
+        file_path: Path,
+        description: str,
+        title: str | None = None,
+    ) -> str:
+        files = {"source": (file_path.name, file_path.read_bytes(), "video/mp4")}
+        data = {"description": description}
+        if title:
+            data["title"] = title[:255]
+        body = await self._post_graph(
+            client,
+            "videos",
+            data,
+            files=files,
+            use_video_host=True,
         )
         return str(body.get("id", ""))
