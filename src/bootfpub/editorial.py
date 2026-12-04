@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_SLOGAN = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
+DEFAULT_SLOGAN = "🦟 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
 
 DEFAULT_WORD_FILTERS: list[tuple[str, str]] = [
     ("matar", "m4t4r"),

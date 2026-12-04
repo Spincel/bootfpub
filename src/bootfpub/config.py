@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     web_port: int = 8765
 
     include_source_attribution: bool = False
-    page_slogan: str = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
+    page_slogan: str = "🦟 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
     watermark_enabled: bool = True
 
     gemini_api_key: str = ""

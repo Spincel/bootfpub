@@ -65,7 +65,7 @@ def test_editorial_rewrite_and_noise_cleanup() -> None:
     )
     assert "Vehículo Kia choca en avenida principal de Tepic" in formatted
     assert "ℹ️ Vía: Medio Local" not in formatted
-    assert formatted.endswith("🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México")
+    assert formatted.endswith("🦟 Zumbido Informativo — Zumbando la Noticia en Nayarit y México")
 
     # No debe duplicar 'DE ÚLTIMA HORA' ni dejar 'EN UN MOMENTO MÁS INFORMACIÓN...'
     rephrased = format_editorial_post(
