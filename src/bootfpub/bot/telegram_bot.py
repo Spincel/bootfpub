@@ -472,15 +472,20 @@ class TelegramController:
                     f"{msg.chat_id}:{msg.message_id}:{content.external_id}",
                 )
 
-            custom_caption = None
+            chosen_category: PostCategory | None = None
             if user_note:
-                generated = content.build_caption(self.settings.include_source_attribution)
-                custom_caption = f"{user_note}\n\n{generated}".strip()
+                lower_note = user_note.lower()
+                if lower_note in {c.value for c in PostCategory if c != PostCategory.AUTO}:
+                    chosen_category = PostCategory(lower_note)
+                elif not content.title:
+                    content.title = user_note
+                else:
+                    content.body = f"{user_note}\n\n{content.body}".strip()
 
             draft = self.db.create_draft(
                 content=content,
                 include_attribution=self.settings.include_source_attribution,
-                custom_caption=custom_caption,
+                category=chosen_category,
                 slogan=self.settings.page_slogan,
             )
             await wait_msg.delete()

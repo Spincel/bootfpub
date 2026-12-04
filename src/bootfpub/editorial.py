@@ -164,92 +164,91 @@ _NOISE_PATTERNS = (
 
 _LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
     PostCategory.NOTICIA: (
-        "Esto es lo que se sabe hasta el momento:",
-        "Te compartimos los detalles clave de esta información:",
-        "En cobertura informativa:",
+        "Lo que debes saber sobre este hecho:",
+        "Los puntos clave de la información:",
+        "Así se desarrollan los hechos hasta el momento:",
     ),
     PostCategory.LEYENDA: (
-        "Dicen quienes conocen esta historia que:",
-        "Rescatamos este relato que forma parte de la memoria popular:",
-        "Entre los pasajes más comentados de la región:",
+        "Entre los relatos que han marcado la memoria colectiva:",
+        "Un pasaje de nuestra historia que sigue vigente entre generaciones:",
+        "Así se narra este episodio en la región:",
     ),
     PostCategory.DEPORTES: (
-        "Así se vivió la actividad deportiva:",
-        "Lo más destacado en el terreno de juego:",
-        "Resumen de la jornada:",
+        "Lo más destacado de la jornada:",
+        "Las claves que marcaron la competencia:",
+        "Así quedó el panorama deportivo:",
     ),
     PostCategory.SUCESO: (
-        "De acuerdo con reportes preliminares de la zona:",
-        "Información en desarrollo sobre este hecho:",
-        "Esto reportan ciudadanos y cuerpos de auxilio:",
+        "De acuerdo con los primeros reportes en el lugar:",
+        "Autoridades y cuerpos de emergencia ya atienden la situación:",
+        "Información preliminar sobre lo ocurrido:",
     ),
     PostCategory.NACIONAL: (
-        "En el panorama de México:",
-        "Puntos principales de esta información nacional:",
+        "Claves de esta noticia de alcance nacional:",
+        "Lo más relevante de este acontecimiento en el país:",
     ),
     PostCategory.CULTURA: (
-        "Así se vive la agenda cultural y tradicional:",
-        "Conoce los detalles de esta actividad:",
+        "Detalles de esta actividad cultural:",
+        "Lo que debes conocer sobre esta iniciativa:",
     ),
 }
 
 _OPENERS: dict[PostCategory, tuple[str, ...]] = {
     PostCategory.NOTICIA: (
         "📰 AL MOMENTO |",
-        "📡 ZUMBIDO INFORMATIVO |",
-        "🗞️ EN LA MIRA |",
-        "📌 LO RELEVANTE |",
+        "📡 INFORMACIÓN CLAVE |",
+        "🗞️ REPORTE INFORMATIVO |",
     ),
     PostCategory.LEYENDA: (
-        "📜 RELATOS Y LEYENDAS |",
-        "🕯️ CRÓNICA POPULAR |",
-        "✨ MEMORIA E HISTORIA |",
+        "📜 HISTORIA Y LEYENDA |",
+        "🕯️ CRÓNICA DE NUESTRA TIERRA |",
+        "📖 RELATO POPULAR |",
     ),
     PostCategory.DEPORTES: (
-        "⚽ ZONA DEPORTIVA |",
-        "🏆 MARCADOR Y DEPORTE |",
-        "🔥 PASIÓN EN LA CANCHA |",
+        "⚽ PANORAMA DEPORTIVO |",
+        "🏆 RESULTADO Y ANÁLISIS |",
+        "🏅 EN LA AGENDA DEPORTIVA |",
     ),
     PostCategory.SUCESO: (
-        "🚨 REPORTE Y SUCESOS |",
-        "⚠️ ATENCIÓN REGIONAL |",
-        "📢 ÚLTIMO REPORTE |",
+        "🚨 REPORTE DE SEGURIDAD |",
+        "⚠️ ÚLTIMA HORA |",
+        "📢 HECHO EN DESARROLLO |",
     ),
     PostCategory.NACIONAL: (
-        "🇲🇽 PANORAMA NACIONAL |",
-        "🗞️ DESDE MÉXICO |",
-        "📡 ACTUALIDAD DEL PAÍS |",
+        "🇲🇽 ACTUALIDAD NACIONAL |",
+        "🗞️ EN EL PAÍS |",
+        "📡 MÉXICO HOY |",
     ),
     PostCategory.CULTURA: (
-        "🎭 CULTURA Y TRADICIÓN |",
-        "🎨 IDENTIDAD Y ARTE |",
+        "🎭 CULTURA Y SOCIEDAD |",
+        "🎨 AGENDA CULTURAL |",
     ),
 }
 
 _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
     PostCategory.NOTICIA: (
-        "💬 ¿Qué opinas sobre esto? Te leemos en los comentarios.",
-        "🔔 Sigue nuestra cobertura de Nayarit y México.",
+        "Seguimos dando puntual seguimiento a esta información.",
+        "Comparte esta nota para mantener informada a tu comunidad.",
     ),
     PostCategory.LEYENDA: (
-        "💬 ¿Ya conocías esta historia? Cuéntanos qué versión te contaron.",
-        "🕰️ Relatos que siguen vivos de generación en generación.",
+        "¿Conocías esta historia o te contaron otra versión? Te leemos en los comentarios.",
+        "Preservemos la memoria y las tradiciones de nuestra tierra.",
     ),
     PostCategory.DEPORTES: (
-        "📣 ¿Cómo viste este resultado? Deja tu comentario.",
-        "⚡ Toda la actividad deportiva en nuestra página.",
+        "¿Cuál es tu análisis tras este resultado? Déjalo en los comentarios.",
+        "Sigue toda la cobertura deportiva en nuestra página.",
     ),
     PostCategory.SUCESO: (
-        "🛡️ Toma precauciones y mantente atento a los avisos oficiales.",
-        "📍 Seguimos atentos a lo que ocurre en la región.",
+        "Toma precauciones si transitas por la zona y atiende indicaciones oficiales.",
+        "Información en proceso; actualizaremos conforme existan datos oficiales.",
     ),
     PostCategory.NACIONAL: (
-        "💬 Comparte tu punto de vista sobre este tema nacional.",
-        "📲 Más noticias relevantes del país aquí.",
+        "Un tema clave para el país. ¿Cuál es tu punto de vista?",
+        "Más cobertura de México y Nayarit en nuestra página.",
     ),
     PostCategory.CULTURA: (
-        "✨ Difundamos nuestras tradiciones y talento.",
-        "💬 ¿Has asistido o te gustaría ir? Cuéntanos.",
+        "Impulsemos el talento, el arte y nuestras tradiciones.",
+        "¿Piensas asistir? Comparte esta información.",
     ),
 }
 
