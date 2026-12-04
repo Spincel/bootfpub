@@ -19,6 +19,7 @@ from telegram.ext import (
 
 from bootfpub.config import Settings
 from bootfpub.db import Database
+from bootfpub.editorial import prepare_content_for_draft
 from bootfpub.extractors.fb_scraper import (
     FacebookAuthRequiredError,
     extract_single_facebook_post,
@@ -472,6 +473,7 @@ class TelegramController:
             link_url=canonicalize_url(urls[0]) if urls else None,
             local_media_paths=[str(local_path)],
         )
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
@@ -538,6 +540,7 @@ class TelegramController:
             source_name="Telegram",
             body=clean_body,
         )
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
@@ -602,6 +605,11 @@ class TelegramController:
                 else:
                     content.body = f"{user_note}\n\n{content.body}".strip()
 
+            content = await prepare_content_for_draft(
+                content,
+                self.settings,
+                category_hint=chosen_category,
+            )
             draft = self.db.create_draft(
                 content=content,
                 include_attribution=self.settings.include_source_attribution,
@@ -619,6 +627,7 @@ class TelegramController:
             source_name="Telegram",
             body=clean_body,
         )
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,

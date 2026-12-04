@@ -1,12 +1,23 @@
-"""Motor editorial: detección de enfoque, rediseño con voz propia, sello final y filtro de palabras."""
+"""Motor editorial: detección de enfoque, rediseño periodístico con voz propia, sello final y filtro."""
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from collections.abc import Iterable
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from bootfpub.models import PostCategory, WordFilterRule
+import httpx
+
+from bootfpub.media_watermark import stamp_watermark_paths
+from bootfpub.models import CATEGORY_LABELS, ExtractedContent, PostCategory, WordFilterRule
+
+if TYPE_CHECKING:
+    from bootfpub.config import Settings
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SLOGAN = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
 
@@ -14,6 +25,10 @@ DEFAULT_WORD_FILTERS: list[tuple[str, str]] = [
     ("matar", "m4t4r"),
     ("mataron", "m4t4ron"),
     ("mató", "m4tó"),
+    ("mata", "m4t4"),
+    ("muere", "fallece"),
+    ("mueren", "fallecen"),
+    ("murió", "falleció"),
     ("asesinato", "4s3s1n4t0"),
     ("asesinatos", "4s3s1n4t0s"),
     ("asesinar", "4s3s1n4r"),
@@ -104,6 +119,10 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "homicidio",
         "asesinato",
         "matar",
+        "m4t4",
+        "agresión",
+        "agresion",
+        "golpes",
         "operativo",
         "bomberos",
         "protección civil",
@@ -117,6 +136,7 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "tránsito",
         "arma",
         "muerto",
+        "muere",
     ),
     PostCategory.CULTURA: (
         "festival",
@@ -181,6 +201,24 @@ _NOISE_PATTERNS = (
     re.compile(r"(?im)\b(?:lee la nota completa aquí|más información en el link|mira el video completo)\s*:?\s*"),
     re.compile(r"(?im)^\s*(?:foto|crédito|imagen)\s*:\s*.*$"),
     re.compile(r"(?im)(?:…|\.\.\.)?\s*(?:ver más|see more)\s*$"),
+    re.compile(r"(?im)^\s*(?:de\s+)?última\s+hora[!.:…\s]*$"),
+    re.compile(r"(?im)^\s*(?:urgente|atención|aviso importante)[!.:…\s]*$"),
+    re.compile(r"(?im)^\s*en\s+un\s+momento\s+más\s+información[!.:…\s]*$"),
+    re.compile(r"(?im)^\s*que\s+en\s+paz\s+descanse[.\s🙏😔🕊️]*$"),
+)
+
+_PARAPHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\besto\s+en\b"), "en la localidad de"),
+    (re.compile(r"(?i)\bpresuntamente\s+andaba\s+bajo\s+los\s+(?:flujos|influjos)\s+de\s+sustancias\b"), "quien presuntamente se encontraba bajo los efectos de sustancias nocivas,"),
+    (re.compile(r"(?i)\ble\s+dio\s+golpes\s+hasta\s+cansarse\b"), "le propinó múltiples golpes de gravedad"),
+    (re.compile(r"(?i)\b(?:y\s+)?mandándola\s+a\s+urgencias\b"), "por lo que fue trasladada de emergencia a atención médica"),
+    (re.compile(r"(?i)\bdonde\s+comentan\s+no\s+soportó\s+y\s+muere\b"), "donde lamentablemente perdió la vida"),
+    (re.compile(r"(?i)\bdonde\s+lamentablemente\s+no\s+soportó\b"), "donde lamentablemente no logró sobrevivir"),
+    (re.compile(r"(?i)\bcomentan\s+que\b"), "según versiones preliminares,"),
+    (re.compile(r"(?i)\bse\s+sabe\s+que\b"), "trascendió que"),
+    (re.compile(r"(?i)\ben\s+estos\s+momentos\b"), "hasta el momento"),
+    (re.compile(r"(?i)\bpor\s+lo\s+que\s+se\s+pide\b"), "ante ello, se exhorta a"),
+    (re.compile(r"(?i)\besto\s+tras\b"), "luego de"),
 )
 
 _LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
@@ -200,8 +238,8 @@ _LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
         "Así quedó el panorama deportivo:",
     ),
     PostCategory.SUCESO: (
-        "De acuerdo con los primeros reportes en el lugar:",
-        "Autoridades y cuerpos de emergencia ya atienden la situación:",
+        "De acuerdo con los primeros reportes en la zona:",
+        "Autoridades y cuerpos de emergencia atienden la situación:",
         "Información preliminar sobre lo ocurrido:",
     ),
     PostCategory.NACIONAL: (
@@ -308,7 +346,7 @@ def detect_category(title: str | None, body: str) -> PostCategory:
 
 
 def clean_source_noise(text: str) -> str:
-    """Limpia muletillas promocionales, avisos de estrellas y 'Ver más' de Facebook."""
+    """Limpia muletillas promocionales, 'DE ÚLTIMA HORA' redundantes y basura de Facebook."""
     cleaned = text.strip()
     for pattern in _NOISE_PATTERNS:
         cleaned = pattern.sub("", cleaned)
@@ -321,6 +359,17 @@ def clean_source_noise(text: str) -> str:
         elif compact_lines and compact_lines[-1] != "":
             compact_lines.append("")
     return "\n".join(compact_lines).strip()
+
+
+def paraphrase_spanish_news(text: str) -> str:
+    """Reescribe giros coloquiales en español periodístico formal sin alterar hechos."""
+    result = text
+    for pattern, replacement in _PARAPHRASE_REPLACEMENTS:
+        result = pattern.sub(replacement, result)
+    # Limpiar espacios horizontales dobles sin colapsar saltos de párrafo
+    result = re.sub(r"[^\S\n]{2,}", " ", result)
+    result = re.sub(r",\s*,", ",", result)
+    return result.strip()
 
 
 def apply_word_filter(
@@ -351,7 +400,7 @@ def _pick_variant(options: tuple[str, ...], seed: str) -> str:
 
 
 def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
-    """Si no hay título explícito, extrae una entrada titular limpia de la primera frase."""
+    """Extrae un titular conciso y el cuerpo restante para redacción propia."""
     if title:
         if body.lower().startswith(title.lower()):
             trimmed = body[len(title) :].lstrip(" .:-–—\n")
@@ -361,31 +410,29 @@ def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
     if not body:
         return "", ""
 
-    # Separar por salto de línea o primer punto si el cuerpo tiene varias frases
     parts = [p.strip() for p in body.split("\n") if p.strip()]
-    if len(parts) >= 2 and len(parts[0]) <= 140:
+    if len(parts) >= 2 and len(parts[0]) <= 125:
         return parts[0].rstrip(". "), "\n\n".join(parts[1:])
 
-    sentence_match = re.match(r"^(.{25,130}?)[.!?](?:\s+(.+))?$", body, re.DOTALL)
+    sentence_match = re.match(r"^(.{25,115}?)[.!?,](?:\s+(.+))?$", body, re.DOTALL)
     if sentence_match:
         headline = sentence_match.group(1).strip()
         rest = (sentence_match.group(2) or "").strip()
         return headline, rest
 
-    if len(body) > 110:
-        cut = body[:105].rsplit(" ", 1)[0].strip()
-        return f"{cut}...", body
+    if len(body) > 100:
+        cut = body[:95].rsplit(" ", 1)[0].strip()
+        return cut, body
 
     return body, ""
 
 
 def _restructure_paragraphs(body: str, lead_in: str) -> str:
-    """Reorganiza el cuerpo en párrafos cortos con entrada editorial propia."""
+    """Reorganiza el cuerpo en párrafos claros sin cortar palabras a la mitad."""
     if not body:
         return ""
     raw_paras = [p.strip() for p in re.split(r"\n{2,}", body) if p.strip()]
     if len(raw_paras) == 1 and len(raw_paras[0]) > 220:
-        # Dividir un bloque largo en dos párrafos para facilitar la lectura en móvil
         sentences = re.split(r"(?<=[.!?])\s+", raw_paras[0])
         if len(sentences) >= 3:
             mid = len(sentences) // 2
@@ -405,6 +452,55 @@ def _restructure_paragraphs(body: str, lead_in: str) -> str:
     return f"{lead_in}\n{formatted}".strip()
 
 
+async def rewrite_with_gemini(
+    *,
+    api_key: str,
+    model: str,
+    title: str | None,
+    body: str,
+    category: PostCategory,
+) -> tuple[str, str] | None:
+    """Opcional: reescribe titular y cuerpo desde cero con Gemini manteniendo hechos reales."""
+    if not api_key.strip():
+        return None
+    cat_name = CATEGORY_LABELS.get(category, "Noticia")
+    source_text = f"Título: {title or '(sin título)'}\n\nTexto:\n{body}".strip()
+    prompt = (
+        "Eres editor en jefe del medio digital 'Zumbido Informativo' (cobertura Nayarit y México).\n"
+        f"Reescribe completamente esta nota con enfoque '{cat_name}' en español periodístico serio, claro y atractivo.\n"
+        "Reglas estrictas:\n"
+        "1. NO copies frases textuales de la fuente original; redacta con estructura y palabras propias.\n"
+        "2. Conserva 100% fieles los nombres propios, lugares, cifras y hechos sin inventar nada.\n"
+        "3. NO menciones páginas ni reporteros de origen.\n"
+        "4. Responde únicamente con JSON válido: {\"title\": \"Titular breve de impacto\", \"body\": \"2 a 3 párrafos claros separados por \\n\\n\"}.\n\n"
+        f"{source_text}"
+    )
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    try:
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            resp = await client.post(
+                url,
+                params={"key": api_key.strip()},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"responseMimeType": "application/json", "temperature": 0.5},
+                },
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            raw_json = data["candidates"][0]["content"]["parts"][0]["text"]
+            import json
+
+            parsed = json.loads(raw_json)
+            new_title = str(parsed.get("title") or "").strip()
+            new_body = str(parsed.get("body") or "").strip()
+            if new_title and new_body:
+                return new_title, new_body
+    except Exception as exc:
+        logger.warning("No se pudo reescribir con Gemini (usando motor local): %s", exc)
+    return None
+
+
 def format_editorial_post(
     *,
     title: str | None,
@@ -414,14 +510,14 @@ def format_editorial_post(
     source_url: str | None = None,
     link_url: str | None = None,
     filters: Iterable[WordFilterRule | tuple[str, str]] = (),
-    include_attribution: bool = True,
+    include_attribution: bool = False,
     slogan: str = DEFAULT_SLOGAN,
     seed: str = "default",
 ) -> str:
     """Rediseña la publicación con voz propia según categoría, aplica filtro y agrega sello final."""
     effective_cat = category if category != PostCategory.AUTO else detect_category(title, body)
-    clean_title = clean_source_noise(title or "")
-    clean_body = clean_source_noise(body or "")
+    clean_title = paraphrase_spanish_news(clean_source_noise(title or ""))
+    clean_body = paraphrase_spanish_news(clean_source_noise(body or ""))
 
     headline, body_rest = _split_headline_and_body(clean_title, clean_body)
     opener = _pick_variant(_OPENERS.get(effective_cat, _OPENERS[PostCategory.NOTICIA]), f"op:{seed}")
@@ -438,7 +534,7 @@ def format_editorial_post(
         blocks.append(_restructure_paragraphs(body_rest, lead_in))
 
     footer_lines: list[str] = [closer]
-    if include_attribution and source_name and source_name.lower() != "telegram":
+    if include_attribution and source_name and source_name.lower() not in ("telegram", "zumbido informativo"):
         footer_lines.append(f"ℹ️ Vía: {source_name}")
     if slogan.strip():
         footer_lines.append(slogan.strip())
@@ -446,3 +542,48 @@ def format_editorial_post(
     blocks.append("\n".join(footer_lines))
     draft_text = "\n\n".join(part for part in blocks if part.strip()).strip()
     return apply_word_filter(draft_text, filters)
+
+
+async def prepare_content_for_draft(
+    content: ExtractedContent,
+    settings: Settings,
+    category_hint: PostCategory | None = None,
+) -> ExtractedContent:
+    """Descarga imagen principal si falta, estampa marca de agua y reescribe con IA si hay API key."""
+    if not content.local_media_paths and content.image_urls:
+        img_url = content.image_urls[0]
+        if "fbcdn" not in img_url and "scontent" not in img_url:
+            try:
+                settings.downloads_path.mkdir(parents=True, exist_ok=True)
+                async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
+                    resp = await client.get(img_url)
+                    resp.raise_for_status()
+                    ctype = resp.headers.get("content-type", "")
+                    if "image" in ctype or not ctype:
+                        ext = ".png" if "png" in ctype else ".jpg"
+                        digest = hashlib.sha256(img_url.encode("utf-8")).hexdigest()[:12]
+                        out_path = Path(settings.downloads_path) / f"web_{digest}{ext}"
+                        out_path.write_bytes(resp.content)
+                        content.local_media_paths = [str(out_path)]
+            except Exception as exc:
+                logger.warning("No se pudo descargar imagen remota %s: %s", img_url, exc)
+
+    if content.local_media_paths:
+        content.local_media_paths = stamp_watermark_paths(
+            content.local_media_paths,
+            enabled=settings.watermark_enabled,
+        )
+
+    if settings.gemini_api_key.strip() and (content.title or content.body.strip()):
+        target_cat = category_hint if category_hint and category_hint != PostCategory.AUTO else detect_category(content.title, content.body)
+        rewritten = await rewrite_with_gemini(
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            title=content.title,
+            body=content.body,
+            category=target_cat,
+        )
+        if rewritten:
+            content.title, content.body = rewritten
+
+    return content

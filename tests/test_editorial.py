@@ -15,6 +15,7 @@ from bootfpub.editorial import (
     detect_category_with_confidence,
     format_editorial_post,
 )
+from bootfpub.media_watermark import stamp_watermark
 from bootfpub.extractors.source_discovery import discover_source_from_url
 from bootfpub.models import ExtractedContent, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher
@@ -63,8 +64,38 @@ def test_editorial_rewrite_and_noise_cleanup() -> None:
         seed="item-1",
     )
     assert "Vehículo Kia choca en avenida principal de Tepic" in formatted
-    assert "ℹ️ Vía: Medio Local" in formatted
+    assert "ℹ️ Vía: Medio Local" not in formatted
     assert formatted.endswith("🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México")
+
+    # No debe duplicar 'DE ÚLTIMA HORA' ni dejar 'EN UN MOMENTO MÁS INFORMACIÓN...'
+    rephrased = format_editorial_post(
+        title=None,
+        body=(
+            "DE ÚLTIMA HORA...\n"
+            "Hombre m4t4 a su mamá esto en Lerdo de Tejada, donde comentan no soportó y muere.\n"
+            "Que en paz descanse\n"
+            "EN UN MOMENTO MÁS INFORMACIÓN..."
+        ),
+        category=PostCategory.SUCESO,
+        source_name="Otro",
+        filters=DEFAULT_WORD_FILTERS,
+        seed="item-2",
+    )
+    assert "DE ÚLTIMA HORA" not in rephrased
+    assert "EN UN MOMENTO MÁS INFORMACIÓN" not in rephrased
+    assert "en la localidad de" in rephrased
+    assert "perdió la vida" in rephrased
+
+
+def test_watermark_stamps_circular_badge(tmp_path: Path) -> None:
+    from PIL import Image
+
+    photo = tmp_path / "noticia.jpg"
+    Image.new("RGB", (600, 400), (120, 140, 160)).save(photo, format="JPEG")
+    before_bytes = photo.read_bytes()
+    out = stamp_watermark(photo)
+    assert out == photo
+    assert photo.read_bytes() != before_bytes
 
 
 async def test_discover_source_from_url_only() -> None:

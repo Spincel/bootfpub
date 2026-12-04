@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 from bootfpub.config import Settings
 from bootfpub.db import Database
+from bootfpub.editorial import prepare_content_for_draft
 from bootfpub.extractors.fb_scraper import (
     FacebookAuthRequiredError,
     fetch_facebook_page_posts,
@@ -100,6 +101,12 @@ class SourceMonitorService:
             for item in items:
                 if self.db.has_external_id(item.external_id):
                     continue
+
+                item = await prepare_content_for_draft(
+                    item,
+                    self.settings,
+                    category_hint=source.default_category,
+                )
 
                 draft = self.db.create_draft(
                     content=item,

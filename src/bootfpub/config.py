@@ -39,6 +39,10 @@ class Settings(BaseSettings):
 
     include_source_attribution: bool = False
     page_slogan: str = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
+    watermark_enabled: bool = True
+
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
 
     web_repo_path: str = "../zumbidoinformativo-web"
     web_site_domain: str = "https://zumbidoinformativo.online"

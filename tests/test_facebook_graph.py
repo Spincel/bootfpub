@@ -96,3 +96,15 @@ async def test_publish_local_video_success(tmp_path: Path) -> None:
             post_id = await pub.publish_draft(draft)
             assert post_id == "vid_999_1"
             assert route.called
+
+
+def test_compose_message_never_leaks_facebook_or_unattributed_links() -> None:
+    draft = _make_draft(
+        caption="Texto de Zumbido Informativo",
+        link_url="https://www.facebook.com/OtroMedio/posts/12345",
+        local_media_paths=["/tmp/foto.jpg"],
+        include_attribution=False,
+    )
+    msg = FacebookPagePublisher._compose_message(draft)
+    assert "facebook.com" not in msg
+    assert msg == "Texto de Zumbido Informativo"

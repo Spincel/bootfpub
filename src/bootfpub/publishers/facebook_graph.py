@@ -87,7 +87,14 @@ class FacebookPagePublisher:
     @staticmethod
     def _compose_message(draft: DraftPost) -> str:
         text = draft.caption.strip()
-        if draft.link_url and draft.link_url not in text and draft.local_media_paths:
+        if (
+            draft.include_attribution
+            and draft.link_url
+            and "facebook.com" not in draft.link_url
+            and "fb.com" not in draft.link_url
+            and draft.link_url not in text
+            and draft.local_media_paths
+        ):
             return f"{text}\n\n{draft.link_url}".strip()
         return text
 
