@@ -45,6 +45,7 @@ from bootfpub.models import (
 )
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.publishers.web_exporter import WebPortalExporter
+from bootfpub.qr_generator import generate_branded_qr
 from bootfpub.scheduler import SourceMonitorService
 
 logger = logging.getLogger(__name__)
@@ -163,6 +164,60 @@ class TelegramController:
         if update.effective_message:
             await update.effective_message.reply_text(msg)
 
+    def _admin_chat_id(self) -> int | None:
+        if self.settings.telegram_admin_chat_id:
+            return self.settings.telegram_admin_chat_id
+        if self.settings.telegram_allowed_user_ids:
+            return self.settings.telegram_allowed_user_ids[0]
+        return None
+
+    async def _check_citizen_allowed(self, update: Update) -> bool:
+        if not self.settings.public_submissions_enabled:
+            await self._reject_unauthorized(update)
+            return False
+        user = update.effective_user
+        if not user or self.db.is_user_blocked(user.id):
+            if update.effective_message:
+                await update.effective_message.reply_text("⛔ Tu cuenta no tiene permiso para enviar reportes.")
+            return False
+        if self.db.count_recent_submissions(user.id, minutes=60) >= self.settings.public_submissions_hourly_limit:
+            if update.effective_message:
+                await update.effective_message.reply_text(
+                    "⏳ Has alcanzado el límite de envíos por hora. Intenta de nuevo más tarde."
+                )
+            return False
+        return True
+
+    async def _deliver_draft(
+        self,
+        bot: Any,
+        sender_chat_id: int,
+        sender_user: Any,
+        draft: DraftPost,
+        is_citizen: bool,
+        reply_target: Any,
+    ) -> None:
+        if not is_citizen:
+            await self.send_draft_preview(bot, sender_chat_id, draft)
+            return
+
+        self.db.record_submission(sender_user.id)
+        await reply_target.reply_text(
+            "🦟 ¡Gracias! Tu nota, foto o reporte ya llegó a la redacción de Zumbido Informativo "
+            "para revisión y aprobación."
+        )
+        admin_id = self._admin_chat_id()
+        if admin_id:
+            uname = f"@{sender_user.username}" if getattr(sender_user, "username", None) else getattr(sender_user, "first_name", "Usuario")
+            await bot.send_message(
+                chat_id=admin_id,
+                text=(
+                    f"📩 Nuevo reporte ciudadano recibido de {uname} "
+                    f"(ID: {sender_user.id} · bloquear si es spam: /bloquear {sender_user.id})"
+                ),
+            )
+            await self.send_draft_preview(bot, admin_id, draft)
+
     async def send_draft_preview(
         self,
         bot: Any,
@@ -235,8 +290,19 @@ class TelegramController:
     # --- Comandos ---
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
-            await self._reject_unauthorized(update)
+        user_id = update.effective_user.id if update.effective_user else None
+        if not self.is_authorized(user_id):
+            if self.settings.public_submissions_enabled:
+                await update.effective_message.reply_text(
+                    "🦟 ¡Bienvenido al Buzón Ciudadano de Zumbido Informativo!\n\n"
+                    "Puedes enviarnos por aquí:\n"
+                    "• Una noticia, denuncia, suceso, historia o leyenda en texto.\n"
+                    "• Fotos o videos con una breve descripción de lo ocurrido.\n"
+                    "• Un enlace de noticia.\n\n"
+                    "Tu envío llegará de forma privada a nuestra redacción para ser revisado antes de publicarse."
+                )
+            else:
+                await self._reject_unauthorized(update)
             return
 
         mode = "PRUEBA (DRY_RUN=true)" if self.settings.dry_run else "PRODUCCIÓN (publica en FB)"
@@ -247,7 +313,7 @@ class TelegramController:
             "• Envíame cualquier link de noticia o publicación de Facebook.\n"
             "• Envíame una foto o video con tus apuntes (y lo redacto con estilo serio).\n"
             "• Envíame texto o usa /redactar <tema> para armar una nota desde cero.\n\n"
-            "🛠 Comandos de monitoreo:\n"
+            "🛠 Comandos de monitoreo y buzón:\n"
             "/fuentes — Ver perfiles/páginas/RSS monitoreados\n"
             "/agregar https://... — Agregar fuente detectando nombre y tipo solo con el link\n"
             "/agregar_fb Nombre | https://facebook.com/... — Agregar perfil o página FB\n"
@@ -255,6 +321,9 @@ class TelegramController:
             "/pausar <id> | /activar <id> | /eliminar <id> — Gestionar fuentes\n"
             "/revisar — Buscar notas nuevas ahora mismo\n"
             "/pendientes — Ver cola de borradores sin publicar\n"
+            "/sincronizar — Actualizar el portal web en GitHub/Vercel\n"
+            "/qr — Obtener el código QR del buzón ciudadano para tu página\n"
+            "/bloquear <id> | /desbloquear <id> — Bloquear remitentes de spam\n"
             "/cancelar — Cancelar edición de texto actual"
         )
         await update.effective_message.reply_text(text)
@@ -452,8 +521,9 @@ class TelegramController:
     # --- Mensajes directos (links, fotos, texto) ---
 
     async def handle_photo_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
-            await self._reject_unauthorized(update)
+        user = update.effective_user
+        is_admin = self.is_authorized(user.id if user else None)
+        if not is_admin and not await self._check_citizen_allowed(update):
             return
 
         msg = update.effective_message
@@ -466,9 +536,10 @@ class TelegramController:
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
+        source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
             external_id=make_external_id("tgphoto", f"{msg.chat_id}:{msg.message_id}"),
-            source_name="Telegram",
+            source_name=source_label,
             body=clean_body,
             link_url=canonicalize_url(urls[0]) if urls else None,
             local_media_paths=[str(local_path)],
@@ -481,11 +552,12 @@ class TelegramController:
             category=chosen_cat,
             slogan=self.settings.page_slogan,
         )
-        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+        await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
 
     async def handle_video_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
-            await self._reject_unauthorized(update)
+        user = update.effective_user
+        is_admin = self.is_authorized(user.id if user else None)
+        if not is_admin and not await self._check_citizen_allowed(update):
             return
 
         msg = update.effective_message
@@ -505,9 +577,10 @@ class TelegramController:
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
+        source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
             external_id=make_external_id("tgvideo", f"{msg.chat_id}:{msg.message_id}"),
-            source_name="Telegram",
+            source_name=source_label,
             body=clean_body,
             link_url=canonicalize_url(urls[0]) if urls else None,
             local_media_paths=[str(local_path)],
@@ -520,7 +593,7 @@ class TelegramController:
             slogan=self.settings.page_slogan,
         )
         await wait_msg.delete()
-        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+        await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
 
     async def cmd_redactar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.is_authorized(update.effective_user.id if update.effective_user else None):
@@ -551,8 +624,8 @@ class TelegramController:
 
     async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
-        if not self.is_authorized(user.id if user else None):
-            await self._reject_unauthorized(update)
+        is_admin = self.is_authorized(user.id if user else None)
+        if not is_admin and not await self._check_citizen_allowed(update):
             return
 
         msg = update.effective_message
@@ -560,16 +633,24 @@ class TelegramController:
         if not text:
             return
 
-        # 1. Verificar si el usuario está editando un borrador existente
-        editing_draft_id = self.db.get_editing_draft_id(user.id)
-        if editing_draft_id is not None:
-            updated = self.db.update_draft_caption(editing_draft_id, text)
-            self.db.clear_editing_draft(user.id)
-            if updated:
-                await msg.reply_text(f"✏️ Texto actualizado para borrador #{updated.id}.")
-                await self.send_draft_preview(context.bot, msg.chat_id, updated)
-            else:
-                await msg.reply_text("El borrador ya no existe.")
+        # 1. Verificar si el administrador está editando un borrador existente
+        if is_admin and user:
+            editing_draft_id = self.db.get_editing_draft_id(user.id)
+            if editing_draft_id is not None:
+                updated = self.db.update_draft_caption(editing_draft_id, text)
+                self.db.clear_editing_draft(user.id)
+                if updated:
+                    await msg.reply_text(f"✏️ Texto actualizado para borrador #{updated.id}.")
+                    await self.send_draft_preview(context.bot, msg.chat_id, updated)
+                else:
+                    await msg.reply_text("El borrador ya no existe.")
+                return
+
+        if not is_admin and len(text) < 12 and not extract_urls_from_text(text):
+            await msg.reply_text(
+                "✍️ Por favor describe un poco más tu reporte o noticia (qué ocurrió y dónde) "
+                "para poder revisarlo y publicarlo."
+            )
             return
 
         # 2. Detectar si el mensaje contiene una o más URLs
@@ -577,23 +658,25 @@ class TelegramController:
         if urls:
             target_url = urls[0]
             user_note = text.replace(target_url, "").strip()
-            wait_msg = await msg.reply_text("⏳ Extrayendo información del enlace...")
+            wait_msg = await msg.reply_text("⏳ Procesando enlace...")
             try:
                 content = await self._extract_from_shared_url(target_url)
             except FacebookAuthRequiredError as exc:
-                await wait_msg.edit_text(f"⚠️ {exc}")
+                await wait_msg.edit_text(f"⚠️ {exc}" if is_admin else "⚠️ No pude leer ese enlace de Facebook; intenta enviarnos el texto o foto directamente.")
                 return
             except Exception as exc:
                 logger.exception("Error extrayendo URL compartida: %s", target_url)
-                await wait_msg.edit_text(f"❌ No pude leer el enlace: {exc}")
+                await wait_msg.edit_text(f"❌ No pude leer el enlace: {exc}" if is_admin else "❌ No pude leer ese enlace; envíanos el texto o imagen directamente.")
                 return
 
             if self.db.has_external_id(content.external_id):
-                # Permitir volver a compartir desde Telegram agregando sufijo de mensaje único
                 content.external_id = make_external_id(
                     "tglink",
                     f"{msg.chat_id}:{msg.message_id}:{content.external_id}",
                 )
+
+            if not is_admin:
+                content.source_name = "Buzón Ciudadano"
 
             chosen_category: PostCategory | None = None
             if user_note:
@@ -612,19 +695,19 @@ class TelegramController:
             )
             draft = self.db.create_draft(
                 content=content,
-                include_attribution=self.settings.include_source_attribution,
+                include_attribution=self.settings.include_source_attribution if is_admin else False,
                 category=chosen_category,
                 slogan=self.settings.page_slogan,
             )
             await wait_msg.delete()
-            await self.send_draft_preview(context.bot, msg.chat_id, draft)
+            await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
             return
 
         # 3. Texto plano sin enlaces: redactar como nota seria con el estilo de la página
         chosen_cat, clean_body = _parse_category_prefix(text)
         content = ExtractedContent(
             external_id=make_external_id("tgtext", f"{msg.chat_id}:{msg.message_id}"),
-            source_name="Telegram",
+            source_name="Telegram" if is_admin else "Buzón Ciudadano",
             body=clean_body,
         )
         content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
@@ -634,7 +717,7 @@ class TelegramController:
             category=chosen_cat,
             slogan=self.settings.page_slogan,
         )
-        await self.send_draft_preview(context.bot, msg.chat_id, draft)
+        await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
 
     async def _extract_from_shared_url(self, url: str) -> ExtractedContent:
         if is_facebook_url(url):
@@ -778,6 +861,46 @@ class TelegramController:
         res = await self.web_exporter.sync_and_push("chore: sincronización manual desde Telegram")
         await wait_msg.edit_text(f"🌐 {res.message}")
 
+    async def cmd_qr(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        qr_url = f"https://t.me/{self.settings.telegram_bot_username}?start=reporte"
+        out_path = self.settings.downloads_path / "qr_buzon_zumbido.png"
+        generate_branded_qr(qr_url, out_path)
+        with out_path.open("rb") as fh:
+            await update.effective_message.reply_photo(
+                photo=fh,
+                caption=(
+                    "📲 Código QR del Buzón Ciudadano de Zumbido Informativo\n\n"
+                    f"Enlace directo: {qr_url}\n"
+                    "Publícalo en tu Página de Facebook o imprímelo. Quien lo escanee podrá "
+                    "mandarte notas, fotos y reportes directo aquí para que tú los apruebes."
+                ),
+            )
+
+    async def cmd_block_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        if not context.args or not context.args[0].lstrip("-").isdigit():
+            await update.effective_message.reply_text("Uso: /bloquear <id_usuario>")
+            return
+        target_id = int(context.args[0])
+        self.db.block_user(target_id, reason="Bloqueado desde Telegram")
+        await update.effective_message.reply_text(f"🚫 Usuario {target_id} bloqueado del buzón.")
+
+    async def cmd_unblock_user(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        if not context.args or not context.args[0].lstrip("-").isdigit():
+            await update.effective_message.reply_text("Uso: /desbloquear <id_usuario>")
+            return
+        target_id = int(context.args[0])
+        self.db.unblock_user(target_id)
+        await update.effective_message.reply_text(f"✅ Usuario {target_id} desbloqueado.")
+
     async def scheduled_web_sync_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.web_exporter:
             return
@@ -827,6 +950,9 @@ def build_application(
     app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
     app.add_handler(CommandHandler(["redactar", "write"], controller.cmd_redactar))
     app.add_handler(CommandHandler(["sincronizar", "syncweb"], controller.cmd_sync_web))
+    app.add_handler(CommandHandler(["qr"], controller.cmd_qr))
+    app.add_handler(CommandHandler(["bloquear", "block"], controller.cmd_block_user))
+    app.add_handler(CommandHandler(["desbloquear", "unblock"], controller.cmd_unblock_user))
     app.add_handler(CommandHandler(["cancelar", "cancel"], controller.cmd_cancel))
 
     app.add_handler(CallbackQueryHandler(controller.handle_callback))

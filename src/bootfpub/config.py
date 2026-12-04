@@ -17,8 +17,11 @@ class Settings(BaseSettings):
     )
 
     telegram_bot_token: str = ""
+    telegram_bot_username: str = "autofpost_bot"
     telegram_allowed_user_ids: Annotated[list[int], NoDecode] = []
     telegram_admin_chat_id: int | None = None
+    public_submissions_enabled: bool = True
+    public_submissions_hourly_limit: int = 5
 
     fb_page_id: str = ""
     fb_page_access_token: str = ""

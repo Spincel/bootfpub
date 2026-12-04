@@ -9,7 +9,7 @@ from urllib.parse import urlencode
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, RedirectResponse
+from starlette.responses import FileResponse, HTMLResponse, RedirectResponse
 from starlette.routing import Route
 
 from bootfpub.config import Settings
@@ -21,6 +21,7 @@ from bootfpub.extractors.source_discovery import (
 from bootfpub.models import DraftPost, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.publishers.web_exporter import WebPortalExporter
+from bootfpub.qr_generator import generate_branded_qr
 from bootfpub.scheduler import SourceMonitorService
 from bootfpub.web.templates import render_dashboard
 
@@ -243,6 +244,13 @@ def create_web_app(
         res = await web_exporter.sync_and_push("chore: sincronización manual desde panel web")
         return _redirect_with_flash(res.message)
 
+    async def qr_image(request: Request) -> FileResponse:
+        qr_url = f"https://t.me/{settings.telegram_bot_username}?start=reporte"
+        out_path = settings.downloads_path / "qr_buzon_zumbido.png"
+        if not out_path.is_file():
+            generate_branded_qr(qr_url, out_path)
+        return FileResponse(out_path, media_type="image/png", filename="qr_buzon_zumbido.png")
+
     async def discard_draft(request: Request) -> RedirectResponse:
         draft_id = int(request.path_params["draft_id"])
         if not db.mark_draft_discarded(draft_id):
@@ -266,6 +274,7 @@ def create_web_app(
 
     routes = [
         Route("/", dashboard, methods=["GET"]),
+        Route("/qr.png", qr_image, methods=["GET"]),
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
         Route("/portal/sync", sync_portal, methods=["POST"]),

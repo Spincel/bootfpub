@@ -206,3 +206,46 @@ async def test_telegram_redactar_command(tmp_path: Path) -> None:
     assert latest.category_uncertain is True
     assert "No detecté con seguridad qué categoría es" in format_draft_preview(latest, dry_run=False)
     db.close()
+
+
+async def test_citizen_submission_forwarded_to_admin_and_cannot_publish(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    db = Database(settings.db_file)
+    publisher = FacebookPagePublisher("page1", "tok", dry_run=True)
+    monitor = SourceMonitorService(settings, db, publisher)
+    ctrl = TelegramController(settings, db, publisher, monitor)
+
+    sent_bot = SimpleNamespace(
+        send_message=AsyncMock(return_value=SimpleNamespace(message_id=901)),
+    )
+    citizen_msg = SimpleNamespace(
+        chat_id=99999,
+        message_id=50,
+        text="Reportan fuga de agua en avenida principal de Tepic desde esta mañana.",
+        reply_text=AsyncMock(),
+    )
+    citizen_user = SimpleNamespace(id=99999, username="lector1", first_name="Juan")
+    context = SimpleNamespace(bot=sent_bot, args=[])
+
+    await ctrl.handle_text_message(
+        SimpleNamespace(effective_user=citizen_user, effective_message=citizen_msg),
+        context,
+    )
+
+    drafts = db.list_drafts(status=DraftStatus.PENDING)
+    assert len(drafts) == 1
+    assert drafts[0].source_name == "Buzón Ciudadano"
+    assert drafts[0].include_attribution is False
+    # Al ciudadano se le agradece y al admin (42) se le manda el borrador
+    citizen_msg.reply_text.assert_awaited_once()
+    assert sent_bot.send_message.await_args_list[0].kwargs["chat_id"] == 42
+
+    # El ciudadano NO puede presionar Publicar
+    cb_query = SimpleNamespace(data=f"pub:{drafts[0].id}", answer=AsyncMock())
+    await ctrl.handle_callback(
+        SimpleNamespace(effective_user=citizen_user, callback_query=cb_query),
+        context,
+    )
+    cb_query.answer.assert_awaited_with("No autorizado", show_alert=True)
+    assert db.get_draft(drafts[0].id).status == DraftStatus.PENDING
+    db.close()

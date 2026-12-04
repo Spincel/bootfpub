@@ -73,6 +73,10 @@ async def test_web_dashboard_add_toggle_and_delete_source(tmp_path: Path) -> Non
             r_del = await client.post(f"/sources/{sources[0].id}/delete")
             assert r_del.status_code == 303
             assert db.list_sources() == []
+
+            r_qr = await client.get("/qr.png")
+            assert r_qr.status_code == 200
+            assert r_qr.headers["content-type"].startswith("image/png")
     finally:
         db.close()
 

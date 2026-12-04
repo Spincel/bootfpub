@@ -454,6 +454,18 @@ def render_dashboard(
         {filters_html}
       </div>
     </section>
+
+    <section class="panel" aria-labelledby="qr-heading">
+      <h2 id="qr-heading">Código QR · Buzón Ciudadano en Telegram</h2>
+      <p class="sub" style="margin-bottom:0.85rem;">Descarga este QR para publicarlo en tu Página de Facebook o imprimirlo. Quien lo escanee abrirá <strong>@{escape(settings.telegram_bot_username)}</strong> para enviarte notas, fotos o reportes que solo se publican cuando tú los apruebes.</p>
+      <div class="btn-row">
+        <img src="/qr.png" alt="QR Buzón Zumbido Informativo" style="width:170px;height:auto;border-radius:10px;border:1px solid var(--border);">
+        <div class="field">
+          <a class="btn-link primary" href="/qr.png" download="qr_buzon_zumbido.png" style="background:var(--accent);color:#fff;border-color:var(--accent);">Descargar QR en PNG</a>
+          <span class="hint">Enlace directo: https://t.me/{escape(settings.telegram_bot_username)}?start=reporte</span>
+        </div>
+      </div>
+    </section>
   </div>
 </body>
 </html>

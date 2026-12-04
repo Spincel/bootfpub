@@ -12,10 +12,12 @@ dependencies = [
     "feedparser>=6.0.14",
     "httpx>=0.28.1",
     "lxml>=6.2.1",
+    "pillow>=13.0.0",
     "playwright>=1.65.3",
     "pydantic-settings>=2.16.4",
     "python-multipart>=0.0.34",
     "python-telegram-bot[job-queue]>=21.0",
+    "qrcode>=8.2",
     "starlette>=0.40.0",
     "uvicorn>=0.32.0",
 ]

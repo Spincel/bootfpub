@@ -98,8 +98,21 @@ class Database:
                 enabled INTEGER NOT NULL DEFAULT 1
             );
 
+            CREATE TABLE IF NOT EXISTS blocked_users (
+                user_id INTEGER PRIMARY KEY,
+                reason TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS submissions_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_drafts_status ON drafts(status);
             CREATE INDEX IF NOT EXISTS idx_sources_enabled ON sources(enabled);
+            CREATE INDEX IF NOT EXISTS idx_submissions_user_time ON submissions_log(user_id, created_at);
             """
         )
 
@@ -466,6 +479,48 @@ class Database:
     def clear_editing_draft(self, user_id: int) -> None:
         self._conn.execute("DELETE FROM user_edit_state WHERE user_id = ?", (user_id,))
         self._conn.commit()
+
+    # --- Buzón ciudadano y control anti-spam ---
+
+    def is_user_blocked(self, user_id: int) -> bool:
+        row = self._conn.execute(
+            "SELECT 1 FROM blocked_users WHERE user_id = ? LIMIT 1",
+            (user_id,),
+        ).fetchone()
+        return row is not None
+
+    def block_user(self, user_id: int, reason: str = "") -> None:
+        self._conn.execute(
+            """
+            INSERT INTO blocked_users (user_id, reason, created_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET reason = excluded.reason
+            """,
+            (user_id, reason.strip(), _utc_now_iso()),
+        )
+        self._conn.commit()
+
+    def unblock_user(self, user_id: int) -> bool:
+        cur = self._conn.execute("DELETE FROM blocked_users WHERE user_id = ?", (user_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def record_submission(self, user_id: int) -> None:
+        self._conn.execute(
+            "INSERT INTO submissions_log (user_id, created_at) VALUES (?, ?)",
+            (user_id, _utc_now_iso()),
+        )
+        self._conn.commit()
+
+    def count_recent_submissions(self, user_id: int, minutes: int = 60) -> int:
+        from datetime import timedelta
+
+        cutoff = (datetime.now(UTC) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        row = self._conn.execute(
+            "SELECT COUNT(*) FROM submissions_log WHERE user_id = ? AND created_at >= ?",
+            (user_id, cutoff),
+        ).fetchone()
+        return int(row[0]) if row else 0
 
     # --- Conversores ---
 
