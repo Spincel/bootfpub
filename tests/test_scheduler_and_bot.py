@@ -236,7 +236,9 @@ async def test_citizen_submission_forwarded_to_admin_and_cannot_publish(tmp_path
     assert len(drafts) == 1
     assert drafts[0].source_name == "Buzón Ciudadano"
     assert drafts[0].category == PostCategory.COMUNIDAD
-    assert "La Audiencia Zumba" in format_draft_preview(drafts[0], dry_run=False)
+    preview_text = format_draft_preview(drafts[0], dry_run=False)
+    assert "La Audiencia Zumba" in preview_text
+    assert "📍 Origen: Buzón Ciudadano" in preview_text
     assert drafts[0].include_attribution is False
     # Al ciudadano se le agradece y al admin (42) se le manda el borrador
     citizen_msg.reply_text.assert_awaited_once()

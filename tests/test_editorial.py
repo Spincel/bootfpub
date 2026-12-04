@@ -190,3 +190,28 @@ async def test_web_url_only_add_category_switch_and_word_filters(tmp_path: Path)
             assert "Vía: Crónicas" in updated_ref.caption
     finally:
         db.close()
+
+
+def test_institutional_source_attribution_and_clean_splits() -> None:
+    raw_body = (
+        "Por instrucciones del presidente municipal, C. Gabriel Correa Alvarado, se realizan trabajos de limpieza "
+        "y mantenimiento sobre la calle Chapultepec.\n"
+        "El presidente municipal en compañía del regidor, Lic. Jocsan Abraham Martínez acudió a supervisar estas acciones. "
+        "Queremos que nuestra gente y quienes nos visitan encuentren un espacio limpio.\n"
+        "#EsTiempoDeTuxpan #EsTiempoDeNuestraGente"
+    )
+    formatted = format_editorial_post(
+        title=None,
+        body=raw_body,
+        category=PostCategory.NOTICIA,
+        source_name="Gobierno de Tuxpan Nayarit",
+        include_attribution=False,
+        seed="tuxpan-76",
+    )
+    assert "el Gobierno de Tuxpan Nayarit" in formatted
+    assert "Queremos que" not in formatted
+    assert "Indicaron que buscan que" in formatted
+    assert "#EsTiempoDeTuxpan" not in formatted
+    # No debe partir el nombre después de 'Lic.' ni dejar la oración mocha tras 'presidente municipal,'
+    assert "Lic.\n\nJocsan" not in formatted
+    assert "\nC. Gabriel Correa Alvarado" not in formatted

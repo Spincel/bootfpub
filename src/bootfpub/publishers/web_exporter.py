@@ -88,7 +88,9 @@ def _extract_article_structure(draft: DraftPost, slogan: str) -> tuple[str, str,
     for block in body_blocks:
         sub_lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
         if sub_lines and sub_lines[0].endswith(":") and len(sub_lines[0]) < 80:
-            sub_lines = sub_lines[1:]
+            lower_lead = sub_lines[0].lower()
+            if not any(tag in lower_lead for tag in ("canales oficiales", "difundida por")):
+                sub_lines = sub_lines[1:]
         joined = " ".join(sub_lines).strip()
         if joined:
             paragraphs.append(joined)

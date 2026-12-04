@@ -216,6 +216,50 @@ _NOISE_PATTERNS = (
     re.compile(r"(?im)^\s*(?:urgente|atención|aviso importante)[!.:…\s]*$"),
     re.compile(r"(?im)^\s*en\s+un\s+momento\s+más\s+información[!.:…\s]*$"),
     re.compile(r"(?im)^\s*que\s+en\s+paz\s+descanse[.\s🙏😔🕊️]*$"),
+    re.compile(r"(?im)^\s*(?:#[0-9A-Za-zÁÉÍÓÚáéíóúÑñ_]+\s*)+$"),
+)
+
+_INSTITUTIONAL_KEYWORDS = (
+    "ayuntamiento",
+    "gobierno",
+    "presidencia municipal",
+    "fiscalía",
+    "fiscalia",
+    "protección civil",
+    "proteccion civil",
+    "secretaría",
+    "secretaria",
+    "congreso",
+    "dif ",
+    "dif municipal",
+    "comisión",
+    "comision",
+    "municipio",
+    "oromapas",
+    "siapa",
+    "imss",
+    "issste",
+    "policía",
+    "policia",
+    "guardia nacional",
+    "cruz roja",
+    "bomberos",
+)
+
+_INSTITUTIONAL_VOICE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?i)\bqueremos\s+que\s+nuestra\s+gente\s+y\s+quienes\s+nos\s+visitan\b"), "indicaron que buscan que la población y quienes visitan el municipio"),
+    (re.compile(r"(?i)\bqueremos\s+que\b"), "señalaron que buscan que"),
+    (re.compile(r"(?i)\bseguimos\s+trabajando\b"), "indicaron que continúan trabajando"),
+    (re.compile(r"(?i)\b(?:les\s+)?informamos\s+que\b"), "dieron a conocer que"),
+    (re.compile(r"(?i)\binvitamos\s+a\b"), "extendieron la invitación a"),
+    (re.compile(r"(?i)\bponemos\s+a\s+disposición\b"), "pusieron a disposición"),
+    (re.compile(r"(?i)\breiteramos\s+nuestro\s+compromiso\b"), "reiteraron su compromiso"),
+)
+
+_ABBREV_BOUNDARY = (
+    r"(?<!\bLic)(?<!\bIng)(?<!\bDr)(?<!\bDra)(?<!\bSr)(?<!\bSra)"
+    r"(?<!\bGral)(?<!\bMtro)(?<!\bMtra)(?<!\bProf)(?<!\bProfr)"
+    r"(?<!\bC)(?<!\bH)(?<!\bNo)(?<!\bNúm)(?<!\bArt)(?<!\bAv)"
 )
 
 _PARAPHRASE_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -425,6 +469,37 @@ def _pick_variant(options: tuple[str, ...], seed: str) -> str:
     return options[digest % len(options)]
 
 
+def is_institutional_source(source_name: str | None) -> bool:
+    """Detecta si el origen es un ayuntamiento, dependencia u organismo público."""
+    lower = f" {(source_name or '').strip().lower()} "
+    if not lower.strip():
+        return False
+    return any(kw in lower for kw in _INSTITUTIONAL_KEYWORDS)
+
+
+def _convert_institutional_voice(text: str) -> str:
+    """Convierte comunicados oficiales en primera persona plural a tercera persona periodística."""
+    result = text
+    for pattern, replacement in _INSTITUTIONAL_VOICE_REPLACEMENTS:
+        def _replace_with_case(match: re.Match[str], rep: str = replacement) -> str:
+            start = match.start()
+            at_sentence_start = start == 0 or bool(re.search(r"[.!?\n]\s*$", result[:start]))
+            return rep[:1].upper() + rep[1:] if at_sentence_start else rep
+
+        result = pattern.sub(_replace_with_case, result)
+    return result
+
+
+def _with_spanish_article(entity_name: str) -> str:
+    lower = entity_name.lower()
+    if lower.startswith(("el ", "la ", "los ", "las ")):
+        return entity_name
+    feminine_prefixes = ("presidencia", "fiscalía", "fiscalia", "secretaría", "secretaria", "comisión", "comision", "policía", "policia", "guardia", "cruz roja", "dirección", "direccion")
+    if lower.startswith(feminine_prefixes):
+        return f"la {entity_name}"
+    return f"el {entity_name}"
+
+
 def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
     """Extrae un titular conciso y el cuerpo restante para redacción propia."""
     if title:
@@ -440,26 +515,30 @@ def _split_headline_and_body(title: str, body: str) -> tuple[str, str]:
     if len(parts) >= 2 and len(parts[0]) <= 125:
         return parts[0].rstrip(". "), "\n\n".join(parts[1:])
 
-    sentence_match = re.match(r"^(.{25,115}?)[.!?,](?:\s+(.+))?$", body, re.DOTALL)
+    sentence_match = re.match(
+        rf"^(.{{25,120}}?{_ABBREV_BOUNDARY})[.!?](?:\s+(.+))?$",
+        body,
+        re.DOTALL,
+    )
     if sentence_match:
         headline = sentence_match.group(1).strip()
         rest = (sentence_match.group(2) or "").strip()
         return headline, rest
 
     if len(body) > 100:
-        cut = body[:95].rsplit(" ", 1)[0].strip()
-        return cut, body
+        cut = body[:95].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{cut}...", body
 
     return body, ""
 
 
 def _restructure_paragraphs(body: str, lead_in: str) -> str:
-    """Reorganiza el cuerpo en párrafos claros sin cortar palabras a la mitad."""
+    """Reorganiza el cuerpo en párrafos claros sin cortar abreviaturas ni palabras a la mitad."""
     if not body:
         return ""
     raw_paras = [p.strip() for p in re.split(r"\n{2,}", body) if p.strip()]
     if len(raw_paras) == 1 and len(raw_paras[0]) > 220:
-        sentences = re.split(r"(?<=[.!?])\s+", raw_paras[0])
+        sentences = re.split(rf"(?<={_ABBREV_BOUNDARY}[.!?])\s+", raw_paras[0])
         if len(sentences) >= 3:
             mid = len(sentences) // 2
             raw_paras = [
@@ -542,12 +621,27 @@ def format_editorial_post(
 ) -> str:
     """Rediseña la publicación con voz propia según categoría, aplica filtro y agrega sello final."""
     effective_cat = category if category != PostCategory.AUTO else detect_category(title, body)
+    institutional = is_institutional_source(source_name)
     clean_title = paraphrase_spanish_news(clean_source_noise(title or ""))
     clean_body = paraphrase_spanish_news(clean_source_noise(body or ""))
+    if institutional:
+        clean_title = _convert_institutional_voice(clean_title)
+        clean_body = _convert_institutional_voice(clean_body)
 
     headline, body_rest = _split_headline_and_body(clean_title, clean_body)
     opener = _pick_variant(_OPENERS.get(effective_cat, _OPENERS[PostCategory.NOTICIA]), f"op:{seed}")
     lead_in = _pick_variant(_LEAD_INS.get(effective_cat, _LEAD_INS[PostCategory.NOTICIA]), f"ld:{seed}")
+    if institutional:
+        clean_source = source_name.strip()
+        if clean_source.lower() not in f"{headline} {body_rest[:160]}".lower():
+            entity_ref = _with_spanish_article(clean_source)
+            lead_in = _pick_variant(
+                (
+                    f"A través de sus canales oficiales, {entity_ref} informó:",
+                    f"De acuerdo con información difundida por {entity_ref}:",
+                ),
+                f"inst:{seed}",
+            )
     closer = _pick_variant(_CLOSERS.get(effective_cat, _CLOSERS[PostCategory.NOTICIA]), f"cl:{seed}")
 
     blocks: list[str] = []

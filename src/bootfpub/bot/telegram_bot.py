@@ -103,8 +103,13 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
     """Formatea el texto de vista previa enviado a Telegram."""
     mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
     cat_label = CATEGORY_LABELS.get(draft.category, draft.category.value)
-    ref_part = f" · Ref: {draft.source_name}" if draft.include_attribution else ""
-    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}"
+    ref_part = f" · Ref pública: {draft.source_name}" if draft.include_attribution else ""
+    origin_line = (
+        f"\n📍 Origen: {draft.source_name}"
+        if draft.source_name and draft.source_name.strip().lower() not in ("zumbido informativo",)
+        else ""
+    )
+    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}{origin_line}"
     question_banner = (
         "❓ No detecté con seguridad qué categoría es. "
         "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional, Cultura o La Audiencia Zumba) para re-redactarla antes de publicar."
