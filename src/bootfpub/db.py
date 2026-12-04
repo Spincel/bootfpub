@@ -123,6 +123,7 @@ class Database:
         self._ensure_column("drafts", "category", "TEXT NOT NULL DEFAULT 'noticia'")
         self._ensure_column("drafts", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "category_uncertain", "INTEGER NOT NULL DEFAULT 0")
+        self._ensure_column("drafts", "single_photo_only", "INTEGER NOT NULL DEFAULT 0")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
         if existing_filters == 0:
@@ -428,6 +429,19 @@ class Database:
         self._conn.commit()
         return self.get_draft(draft_id)
 
+    def toggle_draft_single_photo(self, draft_id: int) -> DraftPost | None:
+        """Alterna entre publicar todas las fotos adjuntas o solo la primera."""
+        draft = self.get_draft(draft_id)
+        if not draft:
+            return None
+        next_val = 0 if draft.single_photo_only else 1
+        self._conn.execute(
+            "UPDATE drafts SET single_photo_only = ? WHERE id = ?",
+            (next_val, draft_id),
+        )
+        self._conn.commit()
+        return self.get_draft(draft_id)
+
     def mark_draft_published(self, draft_id: int, fb_post_id: str) -> DraftPost | None:
         self._conn.execute(
             """
@@ -562,6 +576,7 @@ class Database:
             category=cat,
             include_attribution=bool(row["include_attribution"]) if "include_attribution" in row.keys() else False,
             category_uncertain=bool(row["category_uncertain"]) if "category_uncertain" in row.keys() else False,
+            single_photo_only=bool(row["single_photo_only"]) if "single_photo_only" in row.keys() else False,
             caption=str(row["caption"]),
             link_url=row["link_url"],
             image_urls=json.loads(row["image_urls_json"]),

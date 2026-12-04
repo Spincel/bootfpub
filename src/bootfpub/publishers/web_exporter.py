@@ -141,16 +141,21 @@ class WebPortalExporter:
             slug = _slugify(title, draft.id)
 
             media_entries: list[dict[str, str]] = []
+            image_count = 0
             for idx, src_str in enumerate(draft.local_media_paths):
                 src_path = Path(src_str)
                 if not src_path.is_file():
                     continue
                 ext = src_path.suffix.lower() or ".jpg"
+                media_type = "video" if ext in _VIDEO_EXTENSIONS else "image"
+                if media_type == "image":
+                    if draft.single_photo_only and image_count >= 1:
+                        continue
+                    image_count += 1
                 target_name = f"post-{draft.id}-{idx}{ext}"
                 target_path = media_dir / target_name
                 if not target_path.exists() or target_path.stat().st_size != src_path.stat().st_size:
                     shutil.copy2(src_path, target_path)
-                media_type = "video" if ext in _VIDEO_EXTENSIONS else "image"
                 media_entries.append({"type": media_type, "url": f"/media/{target_name}"})
 
             if not media_entries:

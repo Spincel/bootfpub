@@ -66,8 +66,22 @@ def _parse_category_prefix(raw_text: str) -> tuple[PostCategory | None, str]:
     return None, stripped
 
 
+def _count_draft_media(draft: DraftPost) -> tuple[int, int]:
+    """Cuenta imágenes y videos locales disponibles en el borrador."""
+    images = 0
+    videos = 0
+    for raw_path in draft.local_media_paths:
+        suffix = Path(raw_path).suffix.lower()
+        if suffix in _VIDEO_EXTENSIONS:
+            videos += 1
+        else:
+            images += 1
+    return images, videos
+
+
 def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
     """Construye los botones de acción y enfoque para un borrador pendiente."""
+    image_count, _ = _count_draft_media(draft)
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
@@ -88,37 +102,80 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
         ],
         [
             InlineKeyboardButton(
-                "🏷 Quitar referencia" if draft.include_attribution else "🏷 Agregar referencia",
+                "🏷 Quitar origen" if draft.include_attribution else "🏷 Agregar origen",
                 callback_data=f"attr:{draft.id}",
             ),
             InlineKeyboardButton("🗑 Descartar", callback_data=f"disc:{draft.id}"),
         ],
     ]
+    if image_count > 1:
+        fb_count = min(image_count, 10)
+        photo_btn_label = (
+            f"📸 Publicar todas ({fb_count})"
+            if draft.single_photo_only
+            else f"🖼 Solo 1 foto (lleva {fb_count})"
+        )
+        rows.append([InlineKeyboardButton(photo_btn_label, callback_data=f"photos:{draft.id}")])
     if draft.link_url:
         rows.append([InlineKeyboardButton("🔗 Ver nota original", url=draft.link_url)])
     return InlineKeyboardMarkup(rows)
 
 
 def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
-    """Formatea el texto de vista previa enviado a Telegram."""
+    """Formatea el texto de vista previa enviado a Telegram con preguntas contextuales."""
     mode_tag = "🧪 [MODO PRUEBA DRY_RUN]\n" if dry_run else ""
     cat_label = CATEGORY_LABELS.get(draft.category, draft.category.value)
-    ref_part = f" · Ref pública: {draft.source_name}" if draft.include_attribution else ""
-    origin_line = (
-        f"\n📍 Origen: {draft.source_name}"
-        if draft.source_name and draft.source_name.strip().lower() not in ("zumbido informativo",)
-        else ""
-    )
-    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}{origin_line}"
-    question_banner = (
-        "❓ No detecté con seguridad qué categoría es. "
-        "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional, Cultura o La Audiencia Zumba) para re-redactarla antes de publicar."
-        if draft.category_uncertain
-        else ""
-    )
+    ref_part = f" · Origen: {draft.source_name}" if draft.include_attribution else ""
+    header = f"{mode_tag}Borrador #{draft.id} · {cat_label} · Zumbido Informativo{ref_part}"
+
+    image_count, video_count = _count_draft_media(draft)
+    questions: list[str] = []
+    if draft.category_uncertain:
+        questions.append(
+            "❓ No detecté con seguridad qué categoría es. "
+            "Elige un enfoque abajo (Noticia, Leyenda, Deportes, Suceso, Nacional, Cultura o La Audiencia Zumba)."
+        )
+
+    clean_source = (draft.source_name or "").strip()
+    if clean_source.lower() not in ("", "telegram", "facebook", "zumbido informativo"):
+        if draft.include_attribution:
+            questions.append(
+                f"✅ Origen incluido: «{clean_source}» (puedes quitarlo con «🏷 Quitar origen»)."
+            )
+        else:
+            questions.append(
+                f"❓ Detecté posible origen («{clean_source}»). ¿Quieres agregarlo a la nota? Usa «🏷 Agregar origen» abajo."
+            )
+
+    if image_count > 1:
+        fb_count = min(image_count, 10)
+        if draft.single_photo_only:
+            questions.append(
+                f"🖼 Configurado para publicar solo 1 foto de {image_count} disponibles (puedes cambiarlo abajo)."
+            )
+        else:
+            questions.append(
+                f"❓ Este post trae {image_count} fotos (publicará {fb_count}). ¿Las dejamos todas o solo 1?"
+            )
+
+    if (
+        draft.link_url
+        and "facebook.com" not in draft.link_url
+        and "fb.com" not in draft.link_url
+        and not draft.include_attribution
+    ):
+        questions.append("🔗 Trae enlace externo oculto; si activas «🏷 Agregar origen» también se incluirá.")
+
     media_info: list[str] = []
-    if draft.local_media_paths:
-        media_info.append(f"📎 Archivos adjuntos: {len(draft.local_media_paths)}")
+    if video_count > 0:
+        media_info.append("🎬 Video a publicar en FB y web: 1")
+    elif image_count > 1:
+        publish_count = 1 if draft.single_photo_only else min(image_count, 10)
+        media_info.append(
+            f"📸 Fotos a publicar en FB y web: {publish_count} de {image_count} adjuntas (máx. 10 en FB)"
+        )
+    elif image_count == 1:
+        media_info.append("🖼 Foto a publicar en FB y web: 1")
     elif draft.image_urls:
         media_info.append(f"🖼 Imagen detectada: {draft.image_urls[0]}")
     if draft.include_attribution and draft.link_url:
@@ -129,8 +186,8 @@ def format_draft_preview(draft: DraftPost, dry_run: bool) -> str:
         caption_preview = f"{caption_preview[:2997]}..."
 
     sections = [header]
-    if question_banner:
-        sections.append(question_banner)
+    if questions:
+        sections.append("\n".join(questions))
     sections.append(caption_preview)
     if media_info:
         sections.append("\n".join(media_info))
@@ -773,7 +830,21 @@ class TelegramController:
                 slogan=self.settings.page_slogan,
             )
             if updated:
-                label = "Con referencia" if updated.include_attribution else "Sin referencia"
+                label = "Origen agregado" if updated.include_attribution else "Sin origen"
+                await query.answer(label)
+                preview = format_draft_preview(updated, self.settings.dry_run)
+                keyboard = build_draft_keyboard(updated)
+                if query.message and (getattr(query.message, "photo", None) or getattr(query.message, "video", None)):
+                    await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
+                elif query.message:
+                    await query.edit_message_text(text=preview, reply_markup=keyboard)
+            return
+
+        if action == "photos":
+            updated = self.db.toggle_draft_single_photo(draft_id)
+            if updated:
+                img_count, _ = _count_draft_media(updated)
+                label = "Publicará solo 1 foto" if updated.single_photo_only else f"Publicará {min(img_count, 10)} fotos"
                 await query.answer(label)
                 preview = format_draft_preview(updated, self.settings.dry_run)
                 keyboard = build_draft_keyboard(updated)

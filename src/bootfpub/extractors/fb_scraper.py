@@ -150,7 +150,7 @@ async def _extract_article_element(
                 body: textChunks.join('\\n\\n').trim(),
                 postLink,
                 externalLink,
-                images: images.slice(0, 4),
+                images: images.slice(0, 10),
             };
         }""",
         article_index,
@@ -380,7 +380,7 @@ async def _extract_single_post_from_container(
             return {
                 body: textChunks.join('\\n\\n').trim(),
                 externalLink,
-                images: images.slice(0, 4),
+                images: images.slice(0, 10),
                 pageName,
             };
         }""",

@@ -631,7 +631,7 @@ def format_editorial_post(
     headline, body_rest = _split_headline_and_body(clean_title, clean_body)
     opener = _pick_variant(_OPENERS.get(effective_cat, _OPENERS[PostCategory.NOTICIA]), f"op:{seed}")
     lead_in = _pick_variant(_LEAD_INS.get(effective_cat, _LEAD_INS[PostCategory.NOTICIA]), f"ld:{seed}")
-    if institutional:
+    if include_attribution and institutional:
         clean_source = source_name.strip()
         if clean_source.lower() not in f"{headline} {body_rest[:160]}".lower():
             entity_ref = _with_spanish_article(clean_source)

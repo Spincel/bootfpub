@@ -59,6 +59,8 @@ class FacebookPagePublisher:
         existing_files = [Path(p) for p in draft.local_media_paths if Path(p).is_file()]
         video_files = [p for p in existing_files if p.suffix.lower() in _VIDEO_EXTENSIONS]
         image_files = [p for p in existing_files if p.suffix.lower() not in _VIDEO_EXTENSIONS]
+        if draft.single_photo_only and len(image_files) > 1:
+            image_files = image_files[:1]
         message = self._compose_message(draft)
 
         owns_client = self._external_client is None

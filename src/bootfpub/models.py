@@ -113,6 +113,7 @@ class DraftPost:
     raw_body: str = ""
     include_attribution: bool = False
     category_uncertain: bool = False
+    single_photo_only: bool = False
     source_id: int | None = None
     telegram_chat_id: int | None = None
     telegram_message_id: int | None = None

@@ -200,7 +200,7 @@ def test_institutional_source_attribution_and_clean_splits() -> None:
         "Queremos que nuestra gente y quienes nos visitan encuentren un espacio limpio.\n"
         "#EsTiempoDeTuxpan #EsTiempoDeNuestraGente"
     )
-    formatted = format_editorial_post(
+    without_origin = format_editorial_post(
         title=None,
         body=raw_body,
         category=PostCategory.NOTICIA,
@@ -208,10 +208,20 @@ def test_institutional_source_attribution_and_clean_splits() -> None:
         include_attribution=False,
         seed="tuxpan-76",
     )
-    assert "el Gobierno de Tuxpan Nayarit" in formatted
-    assert "Queremos que" not in formatted
-    assert "Indicaron que buscan que" in formatted
-    assert "#EsTiempoDeTuxpan" not in formatted
-    # No debe partir el nombre después de 'Lic.' ni dejar la oración mocha tras 'presidente municipal,'
-    assert "Lic.\n\nJocsan" not in formatted
-    assert "\nC. Gabriel Correa Alvarado" not in formatted
+    assert "Gobierno de Tuxpan Nayarit" not in without_origin
+    assert "Queremos que" not in without_origin
+    assert "Indicaron que buscan que" in without_origin
+    assert "#EsTiempoDeTuxpan" not in without_origin
+    assert "Lic.\n\nJocsan" not in without_origin
+    assert "\nC. Gabriel Correa Alvarado" not in without_origin
+
+    with_origin = format_editorial_post(
+        title=None,
+        body=raw_body,
+        category=PostCategory.NOTICIA,
+        source_name="Gobierno de Tuxpan Nayarit",
+        include_attribution=True,
+        seed="tuxpan-76",
+    )
+    assert "el Gobierno de Tuxpan Nayarit" in with_origin
+    assert "ℹ️ Vía: Gobierno de Tuxpan Nayarit" in with_origin

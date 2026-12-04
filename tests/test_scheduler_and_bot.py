@@ -238,8 +238,24 @@ async def test_citizen_submission_forwarded_to_admin_and_cannot_publish(tmp_path
     assert drafts[0].category == PostCategory.COMUNIDAD
     preview_text = format_draft_preview(drafts[0], dry_run=False)
     assert "La Audiencia Zumba" in preview_text
-    assert "📍 Origen: Buzón Ciudadano" in preview_text
+    assert "¿Quieres agregarlo a la nota?" in preview_text
     assert drafts[0].include_attribution is False
+
+    # Probar toggle de múltiples fotos a solo 1 foto
+    multi_draft = db.create_draft(
+        ExtractedContent(
+            external_id="multi-photo-test",
+            source_name="Página Demo",
+            body="Nota de prueba con tres fotografías adjuntas.",
+            local_media_paths=["a.jpg", "b.jpg", "c.jpg"],
+        )
+    )
+    multi_preview = format_draft_preview(multi_draft, dry_run=False)
+    assert "Este post trae 3 fotos (publicará 3)" in multi_preview
+    assert "Fotos a publicar en FB y web: 3 de 3 adjuntas" in multi_preview
+    toggled = db.toggle_draft_single_photo(multi_draft.id)
+    assert toggled is not None and toggled.single_photo_only is True
+    assert "Fotos a publicar en FB y web: 1 de 3 adjuntas" in format_draft_preview(toggled, dry_run=False)
     # Al ciudadano se le agradece y al admin (42) se le manda el borrador
     citizen_msg.reply_text.assert_awaited_once()
     assert sent_bot.send_message.await_args_list[0].kwargs["chat_id"] == 42
