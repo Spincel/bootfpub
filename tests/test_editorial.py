@@ -132,7 +132,7 @@ async def test_web_url_only_add_category_switch_and_word_filters(tmp_path: Path)
             )
             assert r_filter.status_code == 303
 
-            # Cambiar categoría del borrador y regenerar estilo
+            # Cambiar categoría del borrador (sin referencia por defecto y con referencia)
             r_cat = await client.post(
                 f"/drafts/{draft.id}/category",
                 data={"category": PostCategory.LEYENDA.value},
@@ -140,7 +140,18 @@ async def test_web_url_only_add_category_switch_and_word_filters(tmp_path: Path)
             assert r_cat.status_code == 303
             updated = db.get_draft(draft.id)
             assert updated.category == PostCategory.LEYENDA
+            assert updated.include_attribution is False
+            assert "Vía: Crónicas" not in updated.caption
             assert "m1st3r10" in updated.caption
             assert "4s3s1n4t0" in updated.caption
+
+            r_cat_ref = await client.post(
+                f"/drafts/{draft.id}/category",
+                data={"category": PostCategory.LEYENDA.value, "include_attribution": "true"},
+            )
+            assert r_cat_ref.status_code == 303
+            updated_ref = db.get_draft(draft.id)
+            assert updated_ref.include_attribution is True
+            assert "Vía: Crónicas" in updated_ref.caption
     finally:
         db.close()

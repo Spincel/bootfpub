@@ -65,6 +65,10 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
             InlineKeyboardButton("🎭 Cultura", callback_data=f"cat:{draft.id}:cultura"),
         ],
         [
+            InlineKeyboardButton(
+                "🏷 Quitar referencia" if draft.include_attribution else "🏷 Agregar referencia",
+                callback_data=f"attr:{draft.id}",
+            ),
             InlineKeyboardButton("🗑 Descartar", callback_data=f"disc:{draft.id}"),
         ],
     ]
@@ -526,6 +530,24 @@ class TelegramController:
             await query.answer("Borrador no encontrado", show_alert=True)
             return
 
+        if action == "attr":
+            updated = self.db.update_draft_category(
+                draft_id,
+                draft.category,
+                include_attribution=not draft.include_attribution,
+                slogan=self.settings.page_slogan,
+            )
+            if updated:
+                label = "Con referencia" if updated.include_attribution else "Sin referencia"
+                await query.answer(label)
+                preview = format_draft_preview(updated, self.settings.dry_run)
+                keyboard = build_draft_keyboard(updated)
+                if query.message and query.message.photo:
+                    await query.edit_message_caption(caption=preview[:1024], reply_markup=keyboard)
+                elif query.message:
+                    await query.edit_message_text(text=preview, reply_markup=keyboard)
+            return
+
         if action == "cat" and len(parts) == 3:
             try:
                 new_cat = PostCategory(parts[2])
@@ -535,7 +557,7 @@ class TelegramController:
             updated = self.db.update_draft_category(
                 draft_id,
                 new_cat,
-                include_attribution=self.settings.include_source_attribution,
+                include_attribution=None,
                 slogan=self.settings.page_slogan,
             )
             if updated:

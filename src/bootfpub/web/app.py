@@ -71,6 +71,7 @@ def create_web_app(
         raw_type = str(form.get("source_type") or "auto").strip()
         raw_cat = str(form.get("default_category") or PostCategory.AUTO.value).strip()
         auto_publish = str(form.get("auto_publish") or "") == "true"
+        include_attribution = str(form.get("include_attribution") or "") == "true"
 
         if not raw_url.startswith(("http://", "https://")):
             return _redirect_with_flash("Ingresa una URL válida que empiece con http:// o https://.", "error")
@@ -106,6 +107,7 @@ def create_web_app(
             source_type=final_type,
             url=final_url,
             auto_publish=auto_publish,
+            include_attribution=include_attribution,
             default_category=default_cat,
         )
         return _redirect_with_flash(
@@ -129,6 +131,15 @@ def create_web_app(
         db.toggle_source_auto_publish(source_id, not src.auto_publish)
         modo = "auto-publicar" if not src.auto_publish else "aprobación en Telegram"
         return _redirect_with_flash(f"Fuente #{source_id} ({src.name}) cambiada a {modo}.")
+
+    async def toggle_attribution(request: Request) -> RedirectResponse:
+        source_id = int(request.path_params["source_id"])
+        src = db.get_source(source_id)
+        if not src:
+            return _redirect_with_flash(f"No existe la fuente #{source_id}.", "error")
+        db.toggle_source_attribution(source_id, not src.include_attribution)
+        estado = "con referencia de fuente" if not src.include_attribution else "sin referencia de fuente"
+        return _redirect_with_flash(f"Fuente #{source_id} ({src.name}) configurada {estado}.")
 
     async def update_source_category(request: Request) -> RedirectResponse:
         source_id = int(request.path_params["source_id"])
@@ -186,6 +197,7 @@ def create_web_app(
         draft_id = int(request.path_params["draft_id"])
         form = await request.form()
         raw_cat = str(form.get("category") or PostCategory.NOTICIA.value)
+        include_attr = str(form.get("include_attribution") or "") == "true"
         try:
             category = PostCategory(raw_cat)
         except ValueError:
@@ -193,7 +205,7 @@ def create_web_app(
         updated = db.update_draft_category(
             draft_id,
             category,
-            include_attribution=settings.include_source_attribution,
+            include_attribution=include_attr,
             slogan=settings.page_slogan,
         )
         if not updated:
@@ -247,6 +259,7 @@ def create_web_app(
         Route("/sources/check", check_sources_now, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
+        Route("/sources/{source_id:int}/attribution", toggle_attribution, methods=["POST"]),
         Route("/sources/{source_id:int}/category", update_source_category, methods=["POST"]),
         Route("/sources/{source_id:int}/delete", delete_source, methods=["POST"]),
         Route("/drafts/{draft_id:int}/caption", update_caption, methods=["POST"]),

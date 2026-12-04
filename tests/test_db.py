@@ -39,9 +39,15 @@ def test_drafts_lifecycle_and_edit_state(tmp_path: Path) -> None:
         )
         draft = db.create_draft(content)
         assert draft.status == DraftStatus.PENDING
+        assert draft.include_attribution is False
         assert db.has_external_id("url:abc123") is True
         assert "Noticia Importante" in draft.caption
-        assert "Vía: Diario Sur" in draft.caption
+        assert "Vía: Diario Sur" not in draft.caption
+
+        with_ref = db.update_draft_category(draft.id, draft.category, include_attribution=True)
+        assert with_ref is not None
+        assert with_ref.include_attribution is True
+        assert "Vía: Diario Sur" in with_ref.caption
 
         db.set_editing_draft(user_id=999, draft_id=draft.id)
         assert db.get_editing_draft_id(999) == draft.id

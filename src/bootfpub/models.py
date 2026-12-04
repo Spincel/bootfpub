@@ -87,6 +87,7 @@ class Source:
     url: str
     enabled: bool = True
     auto_publish: bool = False
+    include_attribution: bool = False
     default_category: PostCategory = PostCategory.AUTO
     last_checked_at: str | None = None
     created_at: str = ""
@@ -108,6 +109,7 @@ class DraftPost:
     status: DraftStatus
     category: PostCategory = PostCategory.NOTICIA
     raw_body: str = ""
+    include_attribution: bool = False
     source_id: int | None = None
     telegram_chat_id: int | None = None
     telegram_message_id: int | None = None

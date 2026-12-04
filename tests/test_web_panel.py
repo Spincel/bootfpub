@@ -65,6 +65,11 @@ async def test_web_dashboard_add_toggle_and_delete_source(tmp_path: Path) -> Non
             assert r_auto.status_code == 303
             assert db.get_source(sources[0].id).auto_publish is True
 
+            assert db.get_source(sources[0].id).include_attribution is False
+            r_attr = await client.post(f"/sources/{sources[0].id}/attribution")
+            assert r_attr.status_code == 303
+            assert db.get_source(sources[0].id).include_attribution is True
+
             r_del = await client.post(f"/sources/{sources[0].id}/delete")
             assert r_del.status_code == 303
             assert db.list_sources() == []

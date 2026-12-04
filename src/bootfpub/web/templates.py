@@ -396,6 +396,10 @@ def render_dashboard(
             <input type="checkbox" id="auto-publish" name="auto_publish" value="true">
             Publicar automáticamente sin esperar aprobación en Telegram
           </label>
+          <label class="inline-check" for="include-attribution">
+            <input type="checkbox" id="include-attribution" name="include_attribution" value="true">
+            Agregar referencia de la fuente (ℹ️ Vía: ...) al final de la nota
+          </label>
         </div>
 
         <button type="submit" class="primary">Agregar página</button>
@@ -480,9 +484,15 @@ def _render_source_item(src: Source) -> str:
         if src.auto_publish
         else '<span class="badge badge-neutral">Aprobar en Telegram</span>'
     )
+    attr_badge = (
+        '<span class="badge badge-neutral">Con referencia</span>'
+        if src.include_attribution
+        else '<span class="badge badge-neutral">Sin referencia</span>'
+    )
     cat_label = CATEGORY_LABELS.get(src.default_category, src.default_category.value)
     toggle_label = "Pausar" if src.enabled else "Activar"
     auto_label = "Cambiar a aprobación manual" if src.auto_publish else "Activar auto-publicar"
+    attr_label = "Quitar referencia" if src.include_attribution else "Agregar referencia"
     last_checked = src.last_checked_at or "Nunca"
     cat_opts = _render_category_options(src.default_category, include_auto=True)
 
@@ -496,6 +506,7 @@ def _render_source_item(src: Source) -> str:
             <span class="badge badge-neutral">{escape(cat_label)}</span>
             {state_badge}
             {auto_badge}
+            {attr_badge}
           </div>
         </div>
         <div class="btn-row">
@@ -504,6 +515,9 @@ def _render_source_item(src: Source) -> str:
           </form>
           <form action="/sources/{src.id}/auto" method="POST">
             <button type="submit">{auto_label}</button>
+          </form>
+          <form action="/sources/{src.id}/attribution" method="POST">
+            <button type="submit">{attr_label}</button>
           </form>
           <form action="/sources/{src.id}/delete" method="POST">
             <button type="submit" class="danger">Eliminar</button>
@@ -549,11 +563,16 @@ def _render_draft_card(draft: DraftPost) -> str:
     actions_html = ""
     if draft.status in (DraftStatus.PENDING, DraftStatus.FAILED):
         cat_opts = _render_category_options(draft.category, include_auto=False)
+        attr_checked = " checked" if draft.include_attribution else ""
         actions_html = f"""
         <form action="/drafts/{draft.id}/category" method="POST" class="inline-form">
-          <label for="draft-cat-{draft.id}">Cambiar enfoque y redactar de nuevo:</label>
+          <label for="draft-cat-{draft.id}">Enfoque:</label>
           <select id="draft-cat-{draft.id}" name="category">{cat_opts}</select>
-          <button type="submit">Aplicar enfoque</button>
+          <label class="inline-check" for="draft-attr-{draft.id}">
+            <input type="checkbox" id="draft-attr-{draft.id}" name="include_attribution" value="true"{attr_checked}>
+            Incluir referencia (Vía: {escape(draft.source_name)})
+          </label>
+          <button type="submit">Aplicar y redactar</button>
         </form>
         <form action="/drafts/{draft.id}/caption" method="POST" style="margin-top:0.65rem;">
           <div class="field">

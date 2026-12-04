@@ -54,6 +54,7 @@ class Database:
                 url TEXT NOT NULL UNIQUE,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 auto_publish INTEGER NOT NULL DEFAULT 0,
+                include_attribution INTEGER NOT NULL DEFAULT 0,
                 default_category TEXT NOT NULL DEFAULT 'auto',
                 last_checked_at TEXT,
                 created_at TEXT NOT NULL
@@ -68,6 +69,7 @@ class Database:
                 title TEXT,
                 raw_body TEXT NOT NULL DEFAULT '',
                 category TEXT NOT NULL DEFAULT 'noticia',
+                include_attribution INTEGER NOT NULL DEFAULT 0,
                 caption TEXT NOT NULL,
                 link_url TEXT,
                 image_urls_json TEXT NOT NULL DEFAULT '[]',
@@ -101,8 +103,10 @@ class Database:
 
         # Migraciones seguras para bases de datos existentes
         self._ensure_column("sources", "default_category", "TEXT NOT NULL DEFAULT 'auto'")
+        self._ensure_column("sources", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "raw_body", "TEXT NOT NULL DEFAULT ''")
         self._ensure_column("drafts", "category", "TEXT NOT NULL DEFAULT 'noticia'")
+        self._ensure_column("drafts", "include_attribution", "INTEGER NOT NULL DEFAULT 0")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
         if existing_filters == 0:
@@ -175,20 +179,25 @@ class Database:
         source_type: SourceType,
         url: str,
         auto_publish: bool = False,
+        include_attribution: bool = False,
         default_category: PostCategory = PostCategory.AUTO,
     ) -> Source:
         """Agrega una nueva fuente RSS o de Facebook."""
         now = _utc_now_iso()
         cur = self._conn.execute(
             """
-            INSERT INTO sources (name, source_type, url, enabled, auto_publish, default_category, created_at)
-            VALUES (?, ?, ?, 1, ?, ?, ?)
+            INSERT INTO sources (
+                name, source_type, url, enabled, auto_publish,
+                include_attribution, default_category, created_at
+            )
+            VALUES (?, ?, ?, 1, ?, ?, ?, ?)
             """,
             (
                 name.strip(),
                 source_type.value,
                 url.strip(),
                 int(auto_publish),
+                int(include_attribution),
                 default_category.value,
                 now,
             ),
@@ -228,6 +237,14 @@ class Database:
         self._conn.commit()
         return cur.rowcount > 0
 
+    def toggle_source_attribution(self, source_id: int, include_attribution: bool) -> bool:
+        cur = self._conn.execute(
+            "UPDATE sources SET include_attribution = ? WHERE id = ?",
+            (int(include_attribution), source_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
     def update_source_category(self, source_id: int, category: PostCategory) -> bool:
         cur = self._conn.execute(
             "UPDATE sources SET default_category = ? WHERE id = ?",
@@ -261,7 +278,7 @@ class Database:
         self,
         content: ExtractedContent,
         source_id: int | None = None,
-        include_attribution: bool = True,
+        include_attribution: bool = False,
         custom_caption: str | None = None,
         category: PostCategory | None = None,
         slogan: str = DEFAULT_SLOGAN,
@@ -298,10 +315,10 @@ class Database:
             """
             INSERT INTO drafts (
                 source_id, external_id, source_name, source_url, title, raw_body, category,
-                caption, link_url, image_urls_json, local_media_paths_json,
+                include_attribution, caption, link_url, image_urls_json, local_media_paths_json,
                 status, created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 source_id,
@@ -311,6 +328,7 @@ class Database:
                 content.title,
                 content.body,
                 chosen_cat.value,
+                int(include_attribution),
                 caption,
                 content.link_url,
                 json.dumps(content.image_urls),
@@ -362,13 +380,14 @@ class Database:
         self,
         draft_id: int,
         category: PostCategory,
-        include_attribution: bool = True,
+        include_attribution: bool | None = None,
         slogan: str = DEFAULT_SLOGAN,
     ) -> DraftPost | None:
-        """Cambia la categoría del borrador y regenera la redacción con ese enfoque."""
+        """Cambia la categoría (y opcionalmente referencia) del borrador y regenera el texto."""
         draft = self.get_draft(draft_id)
         if not draft:
             return None
+        use_attribution = draft.include_attribution if include_attribution is None else include_attribution
         filters = self.list_word_filters(only_enabled=True)
         effective_cat = category if category != PostCategory.AUTO else detect_category(draft.title, draft.raw_body)
         new_caption = format_editorial_post(
@@ -379,13 +398,13 @@ class Database:
             source_url=draft.source_url,
             link_url=draft.link_url,
             filters=filters,
-            include_attribution=include_attribution,
+            include_attribution=use_attribution,
             slogan=slogan,
             seed=draft.external_id,
         )
         self._conn.execute(
-            "UPDATE drafts SET category = ?, caption = ? WHERE id = ?",
-            (effective_cat.value, new_caption, draft_id),
+            "UPDATE drafts SET category = ?, include_attribution = ?, caption = ? WHERE id = ?",
+            (effective_cat.value, int(use_attribution), new_caption, draft_id),
         )
         self._conn.commit()
         return self.get_draft(draft_id)
@@ -458,6 +477,7 @@ class Database:
             url=str(row["url"]),
             enabled=bool(row["enabled"]),
             auto_publish=bool(row["auto_publish"]),
+            include_attribution=bool(row["include_attribution"]) if "include_attribution" in row.keys() else False,
             default_category=default_cat,
             last_checked_at=row["last_checked_at"],
             created_at=str(row["created_at"]),
@@ -479,6 +499,7 @@ class Database:
             title=row["title"],
             raw_body=str(row["raw_body"]) if "raw_body" in row.keys() else "",
             category=cat,
+            include_attribution=bool(row["include_attribution"]) if "include_attribution" in row.keys() else False,
             caption=str(row["caption"]),
             link_url=row["link_url"],
             image_urls=json.loads(row["image_urls_json"]),

@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     web_host: str = "127.0.0.1"
     web_port: int = 8765
 
-    include_source_attribution: bool = True
+    include_source_attribution: bool = False
     page_slogan: str = "🐝 Zumbido Informativo — Zumbando la Noticia en Nayarit y México"
 
     @field_validator("telegram_allowed_user_ids", mode="before")

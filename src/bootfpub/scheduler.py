@@ -101,7 +101,7 @@ class SourceMonitorService:
                 draft = self.db.create_draft(
                     content=item,
                     source_id=source.id,
-                    include_attribution=self.settings.include_source_attribution,
+                    include_attribution=source.include_attribution or self.settings.include_source_attribution,
                     category=source.default_category,
                     slogan=self.settings.page_slogan,
                 )
