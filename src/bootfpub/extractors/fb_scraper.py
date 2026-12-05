@@ -75,128 +75,171 @@ async def _download_images(
     return local_paths
 
 
-async def _extract_article_element(
+async def _extract_visible_feed_posts(
     page: Page,
-    article_index: int,
     source_name: str,
     page_url: str,
     downloads_dir: Path,
-) -> ExtractedContent | None:
-    """Extrae texto, enlace de nota e imágenes de un elemento [role='article'] visible."""
-    data = await page.evaluate(
-        """(idx) => {
-            const articles = document.querySelectorAll('[role="article"]');
-            const el = articles[idx];
-            if (!el) return null;
-
-            // Expandir "Ver más" si existe dentro del post
-            for (const btn of el.querySelectorAll('[role="button"]')) {
-                const label = (btn.innerText || '').trim().toLowerCase();
-                if (label.length <= 24 && (label === 'ver más' || label === 'see more' || label.endsWith('ver más'))) {
-                    try { btn.click(); } catch (_) {}
+) -> list[ExtractedContent]:
+    """Extrae publicaciones reales visibles ([aria-posinset] o [role='article'] no comentario)."""
+    raw_items = await page.evaluate(
+        """() => {
+            const isCommentNode = (node, rootPost) => {
+                if (!node) return false;
+                const art = node.closest('[role="article"]');
+                if (!art) return false;
+                // Si el propio contenedor raíz es un [role="article"] (fallback), no es comentario salvo que tenga señal de comentario
+                if (rootPost && art === rootPost) {
+                    const label = (art.getAttribute('aria-label') || '').toLowerCase();
+                    if (label.includes('comentario') || label.includes('comment')) return true;
+                    return false;
                 }
-            }
-
-            const messageNodes = el.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"], div[dir="auto"]');
-            const textChunks = [];
-            const seenText = new Set();
-            for (const node of messageNodes) {
-                const txt = (node.innerText || '').trim();
-                const lower = txt.toLowerCase();
-                if (
-                    lower.includes('mostrarme tu apoyo al enviarme estrellas') ||
-                    lower.includes('send stars') ||
-                    lower.includes('estrellas me ayudan a tener tu apoyo')
-                ) {
-                    continue;
+                // Si estamos dentro de un [aria-posinset], cualquier [role="article"] interno es un comentario
+                if (rootPost && rootPost.hasAttribute('aria-posinset')) {
+                    return true;
                 }
-                if (txt.length >= 20 && !seenText.has(txt)) {
-                    seenText.add(txt);
-                    textChunks.push(txt);
+                const label = (art.getAttribute('aria-label') || '').toLowerCase();
+                if (label.includes('comentario') || label.includes('comment')) return true;
+                for (const a of art.querySelectorAll('a[href]')) {
+                    if ((a.href || '').includes('comment_id=')) return true;
                 }
-            }
-
-            let postLink = null;
-            let externalLink = null;
-            let publishedText = null;
-            const dateRe = /^(\\d+\\s*(min|m|h|hr|hrs|d|sem|mes|año|años|día|días)|ayer|.*de\\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december).*)/i;
-            for (const a of el.querySelectorAll('a[href]')) {
-                const href = a.href || '';
-                if (/\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\/|\\/photo/.test(href)) {
-                    if (!postLink) postLink = href;
-                    if (!publishedText) {
-                        const cand = (a.getAttribute('aria-label') || a.innerText || '').replace(/\\s+/g, ' ').trim();
-                        if (cand && cand.length <= 60 && dateRe.test(cand)) {
-                            publishedText = cand;
-                        }
-                    }
-                } else if (
-                    !externalLink &&
-                    href.startsWith('http') &&
-                    !href.includes('facebook.com') &&
-                    !href.includes('fb.com')
-                ) {
-                    externalLink = href;
-                }
-            }
-
-            const images = [];
-            for (const img of el.querySelectorAll('img[src]')) {
-                const src = img.src || '';
-                const width = img.naturalWidth || img.width || 0;
-                if (
-                    src.startsWith('http') &&
-                    (src.includes('scontent') || src.includes('fbcdn')) &&
-                    width >= 180 &&
-                    !images.includes(src)
-                ) {
-                    images.push(src);
-                }
-            }
-
-            return {
-                body: textChunks.join('\\n\\n').trim(),
-                postLink,
-                externalLink,
-                images: images.slice(0, 10),
-                publishedText,
+                return false;
             };
-        }""",
-        article_index,
+
+            let containers = [...document.querySelectorAll('[aria-posinset]')];
+            if (!containers.length) {
+                containers = [...document.querySelectorAll('[role="article"]')].filter((art) => {
+                    if (art.parentElement && art.parentElement.closest('[role="article"]')) return false;
+                    const label = (art.getAttribute('aria-label') || '').toLowerCase();
+                    if (label.includes('comentario') || label.includes('comment')) return false;
+                    return true;
+                });
+            }
+
+            const dateRe = /^(\\d+\\s*(min|m|h|hr|hrs|d|sem|mes|año|años|día|días)|ayer|.*de\\s+(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december).*)/i;
+            const results = [];
+
+            for (const el of containers) {
+                // Expandir "Ver más" del post (nunca de comentarios)
+                for (const btn of el.querySelectorAll('[role="button"]')) {
+                    if (isCommentNode(btn, el)) continue;
+                    const label = (btn.innerText || '').trim().toLowerCase();
+                    if (label.length <= 24 && (label === 'ver más' || label === 'see more' || label.endsWith('ver más'))) {
+                        try { btn.click(); } catch (_) {}
+                    }
+                }
+
+                const primaryMsgs = [...el.querySelectorAll('[data-ad-preview="message"], [data-ad-comet-preview="message"]')]
+                    .filter((n) => !isCommentNode(n, el));
+                const fallbackMsgs = primaryMsgs.length
+                    ? primaryMsgs
+                    : [...el.querySelectorAll('div[dir="auto"]')].filter((n) => !isCommentNode(n, el));
+
+                const textChunks = [];
+                const seenText = new Set();
+                for (const node of fallbackMsgs) {
+                    const txt = (node.innerText || '').trim();
+                    const lower = txt.toLowerCase();
+                    if (
+                        lower.includes('mostrarme tu apoyo al enviarme estrellas') ||
+                        lower.includes('send stars') ||
+                        lower.includes('estrellas me ayudan a tener tu apoyo')
+                    ) {
+                        continue;
+                    }
+                    if (txt.length >= 20 && !seenText.has(txt)) {
+                        seenText.add(txt);
+                        textChunks.push(txt);
+                    }
+                }
+
+                let postLink = null;
+                let fallbackPhotoLink = null;
+                let externalLink = null;
+                let publishedText = null;
+                for (const a of el.querySelectorAll('a[href], a[aria-label], abbr[aria-label]')) {
+                    if (isCommentNode(a, el)) continue;
+                    const aria = (a.getAttribute('aria-label') || a.innerText || '').replace(/\\s+/g, ' ').trim();
+                    if (!publishedText && aria && aria.length <= 60 && dateRe.test(aria)) {
+                        publishedText = aria;
+                    }
+                    const href = a.href || '';
+                    if (/\\/posts\\/|\\/permalink\\/|story_fbid=|\\/videos\\/|\\/reel\\//.test(href)) {
+                        if (!postLink) postLink = href;
+                    } else if (/\\/photo/.test(href)) {
+                        if (!fallbackPhotoLink) fallbackPhotoLink = href;
+                    } else if (
+                        !externalLink &&
+                        href.startsWith('http') &&
+                        !href.includes('facebook.com') &&
+                        !href.includes('fb.com')
+                    ) {
+                        externalLink = href;
+                    }
+                }
+                const bestPostLink = postLink || fallbackPhotoLink;
+
+                const images = [];
+                for (const img of el.querySelectorAll('img[src]')) {
+                    if (isCommentNode(img, el)) continue;
+                    const src = img.src || '';
+                    const width = img.naturalWidth || img.width || 0;
+                    const height = img.naturalHeight || img.height || 0;
+                    if (
+                        src.startsWith('http') &&
+                        (src.includes('scontent') || src.includes('fbcdn')) &&
+                        width >= 180 &&
+                        height >= 120 &&
+                        !images.includes(src)
+                    ) {
+                        images.push(src);
+                    }
+                }
+
+                const body = textChunks.join('\\n\\n').trim();
+                if (!body && !images.length && !externalLink) continue;
+                results.push({
+                    body,
+                    postLink: bestPostLink,
+                    externalLink,
+                    images: images.slice(0, 10),
+                    publishedText,
+                });
+            }
+            return results;
+        }"""
     )
 
-    if not data:
-        return None
+    items: list[ExtractedContent] = []
+    for data in raw_items:
+        body = str(data.get("body") or "").strip()
+        post_link = data.get("postLink")
+        external_link = data.get("externalLink")
+        image_urls = list(data.get("images") or [])
+        if not body and not image_urls and not external_link:
+            continue
 
-    body = str(data.get("body") or "").strip()
-    post_link = data.get("postLink")
-    external_link = data.get("externalLink")
-    image_urls = list(data.get("images") or [])
+        canonical_post_link = canonicalize_url(post_link) if post_link else None
+        unique_seed = canonical_post_link or f"{page_url}::{body[:160]}"
+        external_id = make_external_id("fb", unique_seed)
+        short_hash = external_id.split(":", 1)[1][:10]
+        local_media = await _download_images(image_urls, downloads_dir, prefix=f"fb_{short_hash}")
+        clean_external_link = _unwrap_fb_redirect(external_link) if external_link else None
 
-    if not body and not image_urls and not external_link:
-        return None
-
-    canonical_post_link = canonicalize_url(post_link) if post_link else None
-    unique_seed = canonical_post_link or f"{page_url}::{body[:160]}"
-    external_id = make_external_id("fb", unique_seed)
-    short_hash = external_id.split(":", 1)[1][:10]
-
-    local_media = await _download_images(image_urls, downloads_dir, prefix=f"fb_{short_hash}")
-
-    # Limpiar posibles URLs de redirección l.facebook.com/l.php?u=...
-    clean_external_link = _unwrap_fb_redirect(external_link) if external_link else None
-
-    return ExtractedContent(
-        external_id=external_id,
-        source_name=source_name,
-        source_url=canonical_post_link or page_url,
-        title=None,
-        body=body,
-        link_url=clean_external_link or canonical_post_link,
-        image_urls=image_urls,
-        local_media_paths=local_media,
-        source_published_at=(str(data.get("publishedText") or "").strip() or None),
-    )
+        items.append(
+            ExtractedContent(
+                external_id=external_id,
+                source_name=source_name,
+                source_url=canonical_post_link or page_url,
+                title=None,
+                body=body,
+                link_url=clean_external_link or canonical_post_link,
+                image_urls=image_urls,
+                local_media_paths=local_media,
+                source_published_at=(str(data.get("publishedText") or "").strip() or None),
+            )
+        )
+    return items
 
 
 def _unwrap_fb_redirect(url: str) -> str:
@@ -241,28 +284,26 @@ async def fetch_facebook_page_posts(
                     f"{challenge} Ejecuta `uv run bootfpub login-fb` para renovar tu sesión manualmente."
                 )
 
-            # Hacer scroll suave para cargar publicaciones recientes
-            for _ in range(2):
-                await page.mouse.wheel(0, 1400)
-                await page.wait_for_timeout(1500)
-
-            count = await page.locator('[role="article"]').count()
             items: list[ExtractedContent] = []
             seen_ids: set[str] = set()
 
-            for idx in range(min(count, limit * 2)):
-                if len(items) >= limit:
-                    break
-                extracted = await _extract_article_element(
+            # Capturar antes y durante el scroll para no perder los primeros posts por virtualización
+            for step in range(3):
+                visible = await _extract_visible_feed_posts(
                     page=page,
-                    article_index=idx,
                     source_name=source_name,
                     page_url=page_url,
                     downloads_dir=downloads_dir,
                 )
-                if extracted and extracted.external_id not in seen_ids:
-                    seen_ids.add(extracted.external_id)
-                    items.append(extracted)
+                for extracted in visible:
+                    if extracted.external_id not in seen_ids:
+                        seen_ids.add(extracted.external_id)
+                        items.append(extracted)
+                        if len(items) >= limit:
+                            return items
+                if step < 2:
+                    await page.mouse.wheel(0, 950)
+                    await page.wait_for_timeout(1600)
 
             return items
         finally:

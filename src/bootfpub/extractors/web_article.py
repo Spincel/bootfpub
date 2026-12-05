@@ -21,6 +21,7 @@ _TRACKING_PARAMS = {
     "ref",
     "ref_src",
     "mibextid",
+    "__tn__",
 }
 
 _URL_REGEX = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
@@ -48,7 +49,7 @@ def canonicalize_url(url: str) -> str:
     kept_params = [
         (k, v)
         for k, v in parse_qsl(parsed.query, keep_blank_values=True)
-        if not k.lower().startswith("utm_") and k.lower() not in _TRACKING_PARAMS
+        if not k.lower().startswith(("utm_", "__cft__")) and k.lower() not in _TRACKING_PARAMS
     ]
     cleaned = parsed._replace(query=urlencode(kept_params, doseq=True), fragment="")
     return urlunparse(cleaned)
