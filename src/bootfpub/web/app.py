@@ -59,11 +59,13 @@ def create_web_app(
         sources = db.list_sources()
         drafts = db.list_drafts(limit=30)
         word_filters = db.list_word_filters()
+        logo_bank = db.list_logo_bank()
         html = render_dashboard(
             settings=settings,
             sources=sources,
             drafts=drafts,
             word_filters=word_filters,
+            logo_bank=logo_bank,
             status_filter=status,
             flash_message=msg,
             flash_kind=kind,
@@ -322,6 +324,22 @@ def create_web_app(
             return _redirect_with_flash("No existe ese filtro.", "error")
         return _redirect_with_flash("Regla de filtro eliminada.")
 
+    async def logo_bank_image(request: Request) -> Response:
+        logo_id = int(request.path_params["logo_id"])
+        entry = db.get_logo_bank_entry(logo_id)
+        if not entry:
+            return Response(status_code=404)
+        p = Path(entry.image_path)
+        if not p.is_file():
+            return Response(status_code=404)
+        return FileResponse(p, media_type="image/png")
+
+    async def delete_logo_bank(request: Request) -> RedirectResponse:
+        logo_id = int(request.path_params["logo_id"])
+        if not db.delete_logo_bank_entry(logo_id):
+            return _redirect_with_flash("No existe ese logo en el banco.", "error")
+        return _redirect_with_flash("Logo eliminado del banco de logos.")
+
     routes = [
         Route("/", dashboard, methods=["GET"]),
         Route("/brand/logo.jpg", brand_logo, methods=["GET"]),
@@ -344,5 +362,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
         Route("/filters", add_word_filter, methods=["POST"]),
         Route("/filters/{filter_id:int}/delete", delete_word_filter, methods=["POST"]),
+        Route("/logos/{logo_id:int}/image", logo_bank_image, methods=["GET"]),
+        Route("/logos/{logo_id:int}/delete", delete_logo_bank, methods=["POST"]),
     ]
     return Starlette(routes=routes)

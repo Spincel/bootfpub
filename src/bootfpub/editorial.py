@@ -16,6 +16,7 @@ from bootfpub.models import CATEGORY_LABELS, ExtractedContent, PostCategory, Wor
 
 if TYPE_CHECKING:
     from bootfpub.config import Settings
+    from bootfpub.db import Database
 
 logger = logging.getLogger(__name__)
 
@@ -712,8 +713,9 @@ async def prepare_content_for_draft(
     content: ExtractedContent,
     settings: Settings,
     category_hint: PostCategory | None = None,
+    db: Database | None = None,
 ) -> ExtractedContent:
-    """Descarga imagen principal si falta, estampa marca de agua y reescribe con IA si hay API key."""
+    """Descarga imagen principal si falta, detecta/cubre logos ajenos y reescribe con IA."""
     if not content.local_media_paths and content.image_urls:
         img_url = content.image_urls[0]
         if "fbcdn" not in img_url and "scontent" not in img_url:
@@ -733,9 +735,16 @@ async def prepare_content_for_draft(
                 logger.warning("No se pudo descargar imagen remota %s: %s", img_url, exc)
 
     if content.local_media_paths:
-        content.local_media_paths = stamp_watermark_paths(
+        from bootfpub.logo_guard import process_images_with_logo_guard
+
+        content.local_media_paths, _ = await process_images_with_logo_guard(
             content.local_media_paths,
-            enabled=settings.watermark_enabled,
+            db=db,
+            downloads_dir=settings.downloads_path,
+            source_name=content.source_name,
+            api_key=settings.gemini_api_key,
+            model=settings.gemini_model,
+            watermark_enabled=settings.watermark_enabled,
         )
 
     if settings.gemini_api_key.strip() and (content.title or content.body.strip()):

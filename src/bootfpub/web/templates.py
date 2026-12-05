@@ -10,6 +10,7 @@ from bootfpub.models import (
     CATEGORY_LABELS,
     DraftPost,
     DraftStatus,
+    LogoBankEntry,
     PostCategory,
     Source,
     SourceType,
@@ -26,6 +27,7 @@ def render_dashboard(
     sources: list[Source],
     drafts: list[DraftPost],
     word_filters: list[WordFilterRule] = (),
+    logo_bank: list[LogoBankEntry] = (),
     status_filter: str | None = None,
     flash_message: str | None = None,
     flash_kind: str = "info",
@@ -70,6 +72,10 @@ def render_dashboard(
     filters_html = "".join(_render_filter_chip(f) for f in word_filters)
     if not filters_html:
         filters_html = '<p class="empty-state">No hay palabras en el filtro.</p>'
+
+    logos_html = "".join(_render_logo_bank_item(lg) for lg in logo_bank)
+    if not logos_html:
+        logos_html = '<p class="empty-state">Aún no se han guardado logos externos; se irán guardando automáticamente cuando Gemini Visión detecte marcas de otros medios.</p>'
 
     source_cat_options = _render_category_options(PostCategory.AUTO, include_auto=True)
     portal_url = escape((settings.web_site_domain or "https://zumbidoinformativo.online").rstrip("/"))
@@ -765,6 +771,14 @@ def render_dashboard(
           </div>
         </section>
       </div>
+
+      <section class="panel" aria-labelledby="logo-bank-heading">
+        <h2 id="logo-bank-heading">🛡 Banco de Logos Detectados ({len(logo_bank)})</h2>
+        <p class="sub" style="margin-bottom:0.85rem;">Logos externos detectados con Gemini Visión y guardados para compararlos localmente en futuras fotos (cubrir con el sello de Zumbido, recortar franja o difuminar).</p>
+        <div class="sources-grid">
+          {logos_html}
+        </div>
+      </section>
     </section>
   </div>
 
@@ -822,7 +836,7 @@ def render_dashboard(
       const flashMsg = urlParams.get("msg") || "";
       if (flashMsg.includes("Fuente")) {{
         activateTab("tab-sources");
-      }} else if (flashMsg.includes("Filtro") || flashMsg.includes("filtro")) {{
+      }} else if (flashMsg.includes("Filtro") || flashMsg.includes("filtro") || flashMsg.includes("Logo") || flashMsg.includes("logo")) {{
         activateTab("tab-tools");
       }} else if (urlParams.has("status")) {{
         activateTab("tab-drafts");
@@ -1160,4 +1174,34 @@ def _render_filter_chip(rule: WordFilterRule) -> str:
         <button type="submit" class="danger" aria-label="Eliminar {escape(rule.word)}">✕</button>
       </form>
     </div>
+    """
+
+
+def _render_logo_bank_item(entry: LogoBankEntry) -> str:
+    action_labels = {
+        "cover": "Cubrir con sello Zumbido",
+        "crop_bottom": "Recortar franja inferior",
+        "blur": "Difuminar esquina",
+    }
+    act_text = action_labels.get(entry.action, entry.action)
+    return f"""
+    <article class="source-card">
+      <div class="btn-row" style="justify-content:space-between;align-items:flex-start;">
+        <div class="btn-row">
+          <img src="/logos/{entry.id}/image" alt="Logo detectado #{entry.id}" style="width:68px;height:68px;object-fit:contain;border-radius:8px;border:1px solid var(--border);background:#fff;">
+          <div>
+            <strong>#{entry.id} · {escape(entry.source_name or "Origen externo")}</strong>
+            <div class="badges" style="margin-top:0.25rem;">
+              <span class="badge badge-neutral">{escape(entry.location)}</span>
+              <span class="badge badge-gold">{escape(act_text)}</span>
+              <span class="badge badge-ok">{entry.hits} coincidencia(s)</span>
+            </div>
+            <div class="meta" style="margin-top:0.25rem;">{escape(entry.description or "Sin descripción")}</div>
+          </div>
+        </div>
+        <form action="/logos/{entry.id}/delete" method="POST">
+          <button type="submit" class="sm danger">Eliminar</button>
+        </form>
+      </div>
+    </article>
     """

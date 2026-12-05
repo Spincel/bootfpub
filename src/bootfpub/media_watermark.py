@@ -58,6 +58,7 @@ def _build_circular_badge(logo_path: Path, size: int) -> Image.Image:
 def stamp_watermark(
     image_path: str | Path,
     logo_path: Path = DEFAULT_LOGO_PATH,
+    min_badge_size: int = 0,
 ) -> Path:
     """Estampa el sello circular del zancudo en la esquina inferior derecha de la imagen."""
     target = Path(image_path)
@@ -81,7 +82,9 @@ def stamp_watermark(
             if bw < 160 or bh < 160:
                 return target
 
-            badge_size = max(56, min(150, int(min(bw, bh) * 0.16)))
+            default_size = max(56, min(150, int(min(bw, bh) * 0.16)))
+            max_cover = int(min(bw, bh) * 0.36)
+            badge_size = max(default_size, min(max_cover, min_badge_size)) if min_badge_size > 0 else default_size
             badge = _build_circular_badge(logo_path, badge_size)
             margin = max(12, int(min(bw, bh) * 0.03))
             x = max(0, bw - badge.width - margin)

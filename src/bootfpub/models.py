@@ -138,6 +138,22 @@ class WordFilterRule:
     enabled: bool = True
 
 
+@dataclass(slots=True)
+class LogoBankEntry:
+    """Logo de tercero detectado y guardado en el banco para comparación automática."""
+
+    id: int
+    source_name: str
+    location: str
+    box_1000: list[int]
+    dhash: str
+    image_path: str
+    action: str = "cover"
+    description: str = ""
+    hits: int = 1
+    created_at: str = ""
+
+
 def _parse_any_datetime(raw: str | None) -> datetime | None:
     if not raw or not raw.strip():
         return None

@@ -644,7 +644,7 @@ class TelegramController:
             link_url=canonicalize_url(urls[0]) if urls else None,
             local_media_paths=[str(local_path)],
         )
-        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat, db=self.db)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
@@ -715,7 +715,7 @@ class TelegramController:
             source_name="Telegram",
             body=clean_body,
         )
-        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat, db=self.db)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,
@@ -803,6 +803,7 @@ class TelegramController:
                 content,
                 self.settings,
                 category_hint=chosen_category,
+                db=self.db,
             )
             draft = self.db.create_draft(
                 content=content,
@@ -823,7 +824,7 @@ class TelegramController:
             source_name="Telegram" if is_admin else "Buzón Ciudadano",
             body=clean_body,
         )
-        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat)
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat, db=self.db)
         draft = self.db.create_draft(
             content=content,
             include_attribution=False,

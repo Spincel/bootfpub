@@ -106,6 +106,7 @@ class SourceMonitorService:
                     item,
                     self.settings,
                     category_hint=source.default_category,
+                    db=self.db,
                 )
 
                 draft = self.db.create_draft(

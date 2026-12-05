@@ -18,6 +18,7 @@ from bootfpub.models import (
     DraftPost,
     DraftStatus,
     ExtractedContent,
+    LogoBankEntry,
     PostCategory,
     Source,
     SourceType,
@@ -108,6 +109,19 @@ class Database:
             CREATE TABLE IF NOT EXISTS submissions_log (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS logo_bank (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_name TEXT NOT NULL DEFAULT '',
+                location TEXT NOT NULL,
+                box_1000_json TEXT NOT NULL,
+                dhash TEXT NOT NULL UNIQUE,
+                image_path TEXT NOT NULL,
+                action TEXT NOT NULL DEFAULT 'cover',
+                description TEXT NOT NULL DEFAULT '',
+                hits INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
 
@@ -573,6 +587,95 @@ class Database:
             (user_id, cutoff),
         ).fetchone()
         return int(row[0]) if row else 0
+
+    # --- Banco de logos de terceros ---
+
+    def list_logo_bank(self) -> list[LogoBankEntry]:
+        rows = self._conn.execute(
+            "SELECT * FROM logo_bank ORDER BY hits DESC, id DESC"
+        ).fetchall()
+        return [self._row_to_logo_bank(r) for r in rows]
+
+    def get_logo_bank_entry(self, logo_id: int) -> LogoBankEntry | None:
+        row = self._conn.execute("SELECT * FROM logo_bank WHERE id = ?", (logo_id,)).fetchone()
+        return self._row_to_logo_bank(row) if row else None
+
+    def add_or_hit_logo_bank(
+        self,
+        *,
+        source_name: str,
+        location: str,
+        box_1000: list[int],
+        dhash: str,
+        image_path: str,
+        action: str = "cover",
+        description: str = "",
+    ) -> LogoBankEntry:
+        existing = self._conn.execute(
+            "SELECT id FROM logo_bank WHERE dhash = ?",
+            (dhash,),
+        ).fetchone()
+        if existing:
+            self._conn.execute(
+                "UPDATE logo_bank SET hits = hits + 1 WHERE id = ?",
+                (int(existing["id"]),),
+            )
+            self._conn.commit()
+            return self.get_logo_bank_entry(int(existing["id"]))  # type: ignore[return-value]
+
+        cur = self._conn.execute(
+            """
+            INSERT INTO logo_bank (
+                source_name, location, box_1000_json, dhash, image_path, action, description, hits, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                source_name.strip(),
+                location,
+                json.dumps(box_1000),
+                dhash,
+                image_path,
+                action,
+                description.strip(),
+                _utc_now_iso(),
+            ),
+        )
+        self._conn.commit()
+        return self.get_logo_bank_entry(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def increment_logo_hit(self, logo_id: int) -> None:
+        self._conn.execute("UPDATE logo_bank SET hits = hits + 1 WHERE id = ?", (logo_id,))
+        self._conn.commit()
+
+    def delete_logo_bank_entry(self, logo_id: int) -> bool:
+        entry = self.get_logo_bank_entry(logo_id)
+        if not entry:
+            return False
+        cur = self._conn.execute("DELETE FROM logo_bank WHERE id = ?", (logo_id,))
+        self._conn.commit()
+        try:
+            p = Path(entry.image_path)
+            if p.is_file():
+                p.unlink()
+        except OSError:
+            pass
+        return cur.rowcount > 0
+
+    @staticmethod
+    def _row_to_logo_bank(row: sqlite3.Row) -> LogoBankEntry:
+        return LogoBankEntry(
+            id=int(row["id"]),
+            source_name=str(row["source_name"]),
+            location=str(row["location"]),
+            box_1000=json.loads(row["box_1000_json"]),
+            dhash=str(row["dhash"]),
+            image_path=str(row["image_path"]),
+            action=str(row["action"]),
+            description=str(row["description"]),
+            hits=int(row["hits"]),
+            created_at=str(row["created_at"]),
+        )
 
     # --- Conversores ---
 
