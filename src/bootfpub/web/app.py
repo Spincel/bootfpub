@@ -180,9 +180,19 @@ def create_web_app(
             if telegram_bot and chat_id:
                 await telegram_bot.send_message(chat_id=chat_id, text=text)
 
+        async def notify_trending(draft: DraftPost, matched_sources: list[str]) -> None:
+            if telegram_controller and telegram_bot and chat_id:
+                await telegram_controller.send_trending_published_notice(
+                    telegram_bot,
+                    chat_id,
+                    draft,
+                    matched_sources,
+                )
+
         summary = await monitor.poll_all_sources(
             on_new_draft=notify_draft,
             on_alert=notify_alert,
+            on_trending_published=notify_trending,
         )
         msg = (
             f"Revisión completada: {summary.checked_sources} fuente(s), "
@@ -309,6 +319,20 @@ def create_web_app(
             return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
         return _redirect_with_flash(f"Borrador #{draft_id} descartado.")
 
+    async def unpublish_draft(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        try:
+            await publisher.delete_post(draft.fb_post_id or "")
+        except FacebookPublishError as exc:
+            return _redirect_with_flash(f"No pude eliminar de Facebook #{draft_id}: {exc}", "error")
+        db.mark_draft_discarded(draft_id)
+        if web_exporter:
+            asyncio.create_task(web_exporter.sync_and_push(f"chore: retirar publicación #{draft_id}"))
+        return _redirect_with_flash(f"Publicación #{draft_id} eliminada de Facebook y del portal web.")
+
     async def add_word_filter(request: Request) -> RedirectResponse:
         form = await request.form()
         word = str(form.get("word") or "").strip()
@@ -359,6 +383,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/photos/crop/{mode:str}", crop_draft_photo, methods=["POST"]),
         Route("/drafts/{draft_id:int}/photos/clear", clear_draft_media, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/unpublish", unpublish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
         Route("/filters", add_word_filter, methods=["POST"]),
         Route("/filters/{filter_id:int}/delete", delete_word_filter, methods=["POST"]),

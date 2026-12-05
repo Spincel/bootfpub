@@ -370,6 +370,50 @@ class TelegramController:
 
         self.db.set_draft_telegram_message(draft.id, chat_id, sent_msg.message_id)
 
+    async def send_trending_published_notice(
+        self,
+        bot: Any,
+        chat_id: int,
+        draft: DraftPost,
+        matched_sources: list[str],
+    ) -> None:
+        """Notifica en Telegram una publicación automática por coincidencia con botón de eliminar."""
+        mode_tag = "🧪 [DRY_RUN] " if self.settings.dry_run else ""
+        sources_txt = ", ".join(matched_sources)
+        header = (
+            f"{mode_tag}🔥 Publicado automáticamente en Facebook\n"
+            f"Detectado en {len(matched_sources)} medios: {sources_txt}\n"
+            f"Post ID: {draft.fb_post_id or 'N/A'}"
+        )
+        body = f"{header}\n\n{draft.caption}".strip()
+        if len(body) > 3800:
+            body = f"{body[:3797]}..."
+
+        buttons: list[list[InlineKeyboardButton]] = [
+            [InlineKeyboardButton("🗑 Eliminar de Facebook y Portal", callback_data=f"unpub:{draft.id}")]
+        ]
+        if draft.fb_post_id and not str(draft.fb_post_id).startswith("dryrun_"):
+            buttons.append([InlineKeyboardButton("🔗 Ver en Facebook", url=f"https://www.facebook.com/{draft.fb_post_id}")])
+        keyboard = InlineKeyboardMarkup(buttons)
+
+        existing_local = [Path(p) for p in draft.local_media_paths if Path(p).is_file()]
+        local_photo = next((p for p in existing_local if p.suffix.lower() not in _VIDEO_EXTENSIONS), None)
+        if local_photo and len(body) <= 1000:
+            try:
+                with local_photo.open("rb") as fh:
+                    await bot.send_photo(chat_id=chat_id, photo=fh, caption=body, reply_markup=keyboard)
+                return
+            except Exception as exc:
+                logger.warning("No se pudo enviar foto de notificación trending (%s): %s", local_photo, exc)
+        elif local_photo:
+            try:
+                with local_photo.open("rb") as fh:
+                    await bot.send_photo(chat_id=chat_id, photo=fh, caption=f"🖼 Imagen publicada (#{draft.id})")
+            except Exception as exc:
+                logger.warning("No se pudo enviar foto adjunta trending (%s): %s", local_photo, exc)
+
+        await bot.send_message(chat_id=chat_id, text=body, reply_markup=keyboard)
+
     # --- Comandos ---
 
     async def cmd_start(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -569,9 +613,13 @@ class TelegramController:
         async def notify_alert(text: str) -> None:
             await context.bot.send_message(chat_id=chat_id, text=text)
 
+        async def notify_trending(draft: DraftPost, matched_sources: list[str]) -> None:
+            await self.send_trending_published_notice(context.bot, chat_id, draft, matched_sources)
+
         summary = await self.monitor.poll_all_sources(
             on_new_draft=notify_draft,
             on_alert=notify_alert,
+            on_trending_published=notify_trending,
         )
         await status_msg.edit_text(
             f"✅ Revisión completa.\n"
@@ -987,6 +1035,22 @@ class TelegramController:
                 query,
                 f"{label}\nBorrador #{draft_id} → Post ID: {fb_post_id}",
             )
+            return
+
+        if action == "unpub":
+            await query.answer("Eliminando de Facebook...")
+            try:
+                await self.publisher.delete_post(draft.fb_post_id or "")
+            except FacebookPublishError as exc:
+                await query.message.reply_text(f"❌ No pude eliminar de Facebook #{draft_id}: {exc}")
+                return
+            self.db.mark_draft_discarded(draft_id)
+            if self.web_exporter:
+                asyncio.create_task(self.web_exporter.sync_and_push(f"chore: retirar publicación #{draft_id}"))
+            await self._update_message_status(
+                query,
+                f"🗑 Publicación #{draft_id} eliminada de Facebook y del portal web.",
+            )
 
     @staticmethod
     async def _update_message_status(query: Any, status_text: str) -> None:
@@ -1012,9 +1076,13 @@ class TelegramController:
         async def notify_alert(text: str) -> None:
             await context.bot.send_message(chat_id=chat_id, text=text)
 
+        async def notify_trending(draft: DraftPost, matched_sources: list[str]) -> None:
+            await self.send_trending_published_notice(context.bot, chat_id, draft, matched_sources)
+
         await self.monitor.poll_all_sources(
             on_new_draft=notify_draft,
             on_alert=notify_alert,
+            on_trending_published=notify_trending,
         )
 
     async def cmd_sync_web(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

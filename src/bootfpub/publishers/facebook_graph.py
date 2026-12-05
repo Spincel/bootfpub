@@ -126,6 +126,36 @@ class FacebookPagePublisher:
 
         return body
 
+    async def delete_post(self, fb_post_id: str) -> None:
+        """Elimina una publicación ya creada en la Página de Facebook."""
+        clean_id = (fb_post_id or "").strip()
+        if not clean_id:
+            raise FacebookPublishError("El borrador no tiene un ID de publicación de Facebook.")
+        if self.dry_run or clean_id.startswith("dryrun_"):
+            logger.info("[DRY_RUN] Simulando eliminación en Facebook de %s", clean_id)
+            return
+        if not self.access_token:
+            raise FacebookPublishError("Falta FB_PAGE_ACCESS_TOKEN en el archivo .env.")
+
+        owns_client = self._external_client is None
+        client = self._external_client or httpx.AsyncClient(timeout=30.0)
+        try:
+            url = f"https://graph.facebook.com/{self.api_version}/{clean_id}"
+            response = await client.delete(url, params={"access_token": self.access_token})
+            try:
+                body = response.json()
+            except ValueError:
+                body = {"raw_text": response.text}
+            if response.is_error or (isinstance(body, dict) and "error" in body):
+                err = body.get("error", {}) if isinstance(body, dict) else {}
+                msg = err.get("message") or response.text or f"HTTP {response.status_code}"
+                code = err.get("code")
+                detail = f"Meta Graph API error ({code}): {msg}" if code else f"Meta Graph API error: {msg}"
+                raise FacebookPublishError(detail)
+        finally:
+            if owns_client:
+                await client.aclose()
+
     async def _publish_text_post(self, client: httpx.AsyncClient, message: str) -> str:
         body = await self._post_graph(client, "feed", {"message": message})
         return str(body.get("id", ""))

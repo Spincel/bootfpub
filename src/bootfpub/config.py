@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     telegram_admin_chat_id: int | None = None
     public_submissions_enabled: bool = True
     public_submissions_hourly_limit: int = 5
+    trending_auto_publish_enabled: bool = True
+    trending_min_sources: int = 3
 
     fb_page_id: str = ""
     fb_page_access_token: str = ""

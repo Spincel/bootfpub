@@ -140,6 +140,7 @@ class Database:
         self._ensure_column("drafts", "category_uncertain", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "single_photo_only", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "source_published_at", "TEXT")
+        self._ensure_column("drafts", "event_cluster_id", "TEXT")
         self._ensure_column("user_edit_state", "edit_mode", "TEXT NOT NULL DEFAULT 'text'")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
@@ -149,6 +150,7 @@ class Database:
                 DEFAULT_WORD_FILTERS,
             )
 
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_cluster ON drafts(event_cluster_id)")
         self._conn.commit()
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
@@ -484,6 +486,47 @@ class Database:
         self._conn.commit()
         return self.get_draft(draft_id)
 
+    def list_recent_drafts_for_clustering(self, hours: int = 36, limit: int = 80) -> list[DraftPost]:
+        from datetime import timedelta
+
+        cutoff = (datetime.now(UTC) - timedelta(hours=hours)).isoformat(timespec="seconds")
+        rows = self._conn.execute(
+            """
+            SELECT * FROM drafts
+            WHERE created_at >= ? AND status != ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (cutoff, DraftStatus.FAILED.value, limit),
+        ).fetchall()
+        return [self._row_to_draft(r) for r in rows]
+
+    def set_draft_cluster(self, draft_id: int, cluster_id: str) -> None:
+        self._conn.execute(
+            "UPDATE drafts SET event_cluster_id = ? WHERE id = ?",
+            (cluster_id, draft_id),
+        )
+        self._conn.commit()
+
+    def list_cluster_drafts(self, cluster_id: str) -> list[DraftPost]:
+        rows = self._conn.execute(
+            "SELECT * FROM drafts WHERE event_cluster_id = ? ORDER BY id ASC",
+            (cluster_id,),
+        ).fetchall()
+        return [self._row_to_draft(r) for r in rows]
+
+    def discard_cluster_pending_others(self, cluster_id: str, keep_draft_id: int) -> int:
+        cur = self._conn.execute(
+            """
+            UPDATE drafts
+            SET status = ?
+            WHERE event_cluster_id = ? AND id != ? AND status = ?
+            """,
+            (DraftStatus.DISCARDED.value, cluster_id, keep_draft_id, DraftStatus.PENDING.value),
+        )
+        self._conn.commit()
+        return cur.rowcount
+
     def mark_draft_published(self, draft_id: int, fb_post_id: str) -> DraftPost | None:
         self._conn.execute(
             """
@@ -730,4 +773,5 @@ class Database:
             created_at=str(row["created_at"]),
             published_at=row["published_at"],
             source_published_at=row["source_published_at"] if "source_published_at" in row.keys() else None,
+            event_cluster_id=row["event_cluster_id"] if "event_cluster_id" in row.keys() else None,
         )

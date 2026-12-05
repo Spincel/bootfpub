@@ -725,7 +725,10 @@ def render_dashboard(
 
       <div class="panel" aria-labelledby="sources-heading">
         <div class="section-head">
-          <h2 id="sources-heading">Páginas y medios monitoreados</h2>
+          <div>
+            <h2 id="sources-heading" style="margin-bottom:0.2rem;">Páginas y medios monitoreados</h2>
+            <p class="sub">Comparación automática con IA: {"activa" if settings.trending_auto_publish_enabled else "pausada"} (auto-publica si una noticia coincide en <strong>{settings.trending_min_sources} o más</strong> medios distintos).</p>
+          </div>
           <form action="/sources/check" method="POST">
             <button type="submit" class="primary">Revisar todas ahora</button>
           </form>
@@ -1134,10 +1137,18 @@ def _render_draft_card(draft: DraftPost) -> str:
         </div>
         """
     else:
+        unpub_btn = (
+            f'<form action="/drafts/{draft.id}/unpublish" method="POST"><button type="submit" class="sm danger">🗑 Eliminar de FB</button></form>'
+            if draft.status == DraftStatus.PUBLISHED and draft.fb_post_id
+            else ""
+        )
         footer_html = f"""
         <div class="fb-card-footer">
           {fb_html}
-          {link_html}
+          <div class="btn-row">
+            {unpub_btn}
+            {link_html}
+          </div>
         </div>
         """
 

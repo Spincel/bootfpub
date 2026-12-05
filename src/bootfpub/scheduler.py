@@ -7,6 +7,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from bootfpub.config import Settings
+from bootfpub.cross_source import (
+    assign_event_cluster,
+    distinct_cluster_sources,
+    pick_best_cluster_draft,
+)
 from bootfpub.db import Database
 from bootfpub.editorial import prepare_content_for_draft
 from bootfpub.extractors.fb_scraper import (
@@ -14,7 +19,7 @@ from bootfpub.extractors.fb_scraper import (
     fetch_facebook_page_posts,
 )
 from bootfpub.extractors.rss_watcher import fetch_rss_entries
-from bootfpub.models import DraftPost, ExtractedContent, Source, SourceType
+from bootfpub.models import DraftPost, DraftStatus, ExtractedContent, Source, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
 from bootfpub.publishers.web_exporter import WebPortalExporter
 
@@ -22,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 DraftNotifyCallback = Callable[[DraftPost], Awaitable[None]]
 AlertNotifyCallback = Callable[[str], Awaitable[None]]
+TrendingNotifyCallback = Callable[[DraftPost, list[str]], Awaitable[None]]
 
 
 @dataclass(slots=True)
@@ -72,10 +78,12 @@ class SourceMonitorService:
         self,
         on_new_draft: DraftNotifyCallback | None = None,
         on_alert: AlertNotifyCallback | None = None,
+        on_trending_published: TrendingNotifyCallback | None = None,
     ) -> PollSummary:
-        """Revisa todas las fuentes activas, evita duplicados y encola nuevos borradores."""
+        """Revisa todas las fuentes activas, detecta notas repetidas y auto-publica o notifica."""
         summary = PollSummary()
         sources = self.db.list_sources(only_enabled=True)
+        pending_candidates: list[DraftPost] = []
 
         for source in sources:
             summary.checked_sources += 1
@@ -135,9 +143,64 @@ class SourceMonitorService:
                         if on_new_draft:
                             await on_new_draft(draft)
                 else:
-                    summary.new_drafts.append(draft)
+                    pending_candidates.append(draft)
+
+        # Agrupar notas recientes entre páginas para evitar duplicados y auto-publicar tendencias
+        if pending_candidates and self.settings.trending_auto_publish_enabled:
+            handled_clusters: set[str] = set()
+            for draft in pending_candidates:
+                if self.db.get_draft(draft.id).status != DraftStatus.PENDING:  # type: ignore[union-attr]
+                    continue
+                cluster_id, cluster_drafts = await assign_event_cluster(
+                    self.db,
+                    draft,
+                    api_key=self.settings.gemini_api_key,
+                    model=self.settings.gemini_model,
+                )
+                already_published = any(d.status == DraftStatus.PUBLISHED for d in cluster_drafts)
+                if already_published:
+                    self.db.mark_draft_discarded(draft.id)
+                    continue
+
+                if cluster_id in handled_clusters:
+                    continue
+
+                sources_in_cluster = distinct_cluster_sources(cluster_drafts)
+                if len(sources_in_cluster) >= max(2, self.settings.trending_min_sources):
+                    handled_clusters.add(cluster_id)
+                    best = pick_best_cluster_draft(cluster_drafts)
+                    if best:
+                        try:
+                            fb_id = await self.publisher.publish_draft(best)
+                            updated = self.db.mark_draft_published(best.id, fb_id)
+                            self.db.discard_cluster_pending_others(cluster_id, keep_draft_id=best.id)
+                            if updated:
+                                summary.auto_published.append(updated)
+                                if on_trending_published:
+                                    await on_trending_published(updated, sources_in_cluster)
+                                elif on_alert:
+                                    await on_alert(
+                                        f"🔥 Auto-publicado por coincidencia en {len(sources_in_cluster)} medios "
+                                        f"({', '.join(sources_in_cluster)}): Borrador #{updated.id} → FB `{fb_id}`"
+                                    )
+                            continue
+                        except FacebookPublishError as exc:
+                            self.db.mark_draft_failed(best.id, str(exc))
+                            summary.errors.append(
+                                f"[Tendencia {cluster_id}] Error auto-publicando #{best.id}: {exc}"
+                            )
+
+            for draft in pending_candidates:
+                latest = self.db.get_draft(draft.id)
+                if latest and latest.status in (DraftStatus.PENDING, DraftStatus.FAILED):
+                    summary.new_drafts.append(latest)
                     if on_new_draft:
-                        await on_new_draft(draft)
+                        await on_new_draft(latest)
+        else:
+            for draft in pending_candidates:
+                summary.new_drafts.append(draft)
+                if on_new_draft:
+                    await on_new_draft(draft)
 
         if summary.auto_published and self.web_exporter:
             await self.web_exporter.sync_and_push("chore: auto-publicación hacia portal web")

@@ -126,6 +126,7 @@ class DraftPost:
     created_at: str = ""
     published_at: str | None = None
     source_published_at: str | None = None
+    event_cluster_id: str | None = None
 
 
 @dataclass(slots=True)
