@@ -19,6 +19,14 @@ from telegram.ext import (
 
 from bootfpub.backup import create_full_backup
 from bootfpub.config import Settings
+from bootfpub.content_scheduler import (
+    compute_next_occurrence_utc,
+    compute_spaced_slot_utc,
+    format_local_schedule,
+    generate_creative_content,
+    parse_local_time_hhmm,
+    run_scheduled_tick,
+)
 from bootfpub.db import Database
 from bootfpub.editorial import prepare_content_for_draft
 from bootfpub.extractors.fb_scraper import (
@@ -84,6 +92,23 @@ def _count_draft_media(draft: DraftPost) -> tuple[int, int]:
     return images, videos
 
 
+def _build_schedule_keyboard(draft_id: int, kind: str = "historia") -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton("🚀 Publicar ya", callback_data=f"pub:{draft_id}"),
+                InlineKeyboardButton("⏳ Espaciar auto", callback_data=f"schedauto:{draft_id}"),
+            ],
+            [
+                InlineKeyboardButton("🕒 Elegir hora (hoy/mañana)", callback_data=f"schedpick:{draft_id}:once:{kind}"),
+            ],
+            [
+                InlineKeyboardButton("🔁 Todos los días a una hora", callback_data=f"schedpick:{draft_id}:daily:{kind}"),
+            ],
+        ]
+    )
+
+
 def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
     """Construye los botones de acción y enfoque para un borrador pendiente."""
     image_count, _ = _count_draft_media(draft)
@@ -91,20 +116,24 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
         [
             InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
             InlineKeyboardButton("🌐 Solo web", callback_data=f"pubweb:{draft.id}"),
+            InlineKeyboardButton("⏰ Programar", callback_data=f"sched:{draft.id}"),
+        ],
+        [
             InlineKeyboardButton("✏️ Editar texto", callback_data=f"edit:{draft.id}"),
         ],
         [
             InlineKeyboardButton("📰 Noticia", callback_data=f"cat:{draft.id}:noticia"),
-            InlineKeyboardButton("📜 Leyenda", callback_data=f"cat:{draft.id}:leyenda"),
-            InlineKeyboardButton("⚽ Deportes", callback_data=f"cat:{draft.id}:deportes"),
+            InlineKeyboardButton("📜 Historia", callback_data=f"cat:{draft.id}:leyenda"),
+            InlineKeyboardButton("💡 Consejo", callback_data=f"cat:{draft.id}:consejo"),
         ],
         [
+            InlineKeyboardButton("⚽ Deportes", callback_data=f"cat:{draft.id}:deportes"),
             InlineKeyboardButton("🚨 Suceso", callback_data=f"cat:{draft.id}:suceso"),
             InlineKeyboardButton("🇲🇽 Nacional", callback_data=f"cat:{draft.id}:nacional"),
-            InlineKeyboardButton("🎭 Cultura", callback_data=f"cat:{draft.id}:cultura"),
         ],
         [
-            InlineKeyboardButton("📣 La Audiencia Zumba", callback_data=f"cat:{draft.id}:comunidad"),
+            InlineKeyboardButton("🎭 Cultura", callback_data=f"cat:{draft.id}:cultura"),
+            InlineKeyboardButton("📣 Audiencia Zumba", callback_data=f"cat:{draft.id}:comunidad"),
         ],
         [
             InlineKeyboardButton(
@@ -665,7 +694,126 @@ class TelegramController:
             return
         user_id = update.effective_user.id
         self.db.clear_editing_draft(user_id)
-        await update.effective_message.reply_text("Edición cancelada.")
+        self.db.clear_dialog_state(user_id)
+        await update.effective_message.reply_text("Edición y asistente cancelados.")
+
+    async def cmd_consejo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        raw_topic = " ".join(context.args or []).strip()
+        user = update.effective_user
+        msg = update.effective_message
+        if raw_topic:
+            wait_msg = await msg.reply_text("💡 Creando Consejo Viral con IA e imagen...")
+            content = await generate_creative_content(kind="consejo", topic=raw_topic, settings=self.settings, db=self.db)
+            draft = self.db.create_draft(
+                content=content,
+                include_attribution=False,
+                category=PostCategory.CONSEJO,
+                slogan=self.settings.page_slogan,
+            )
+            await wait_msg.delete()
+            await self.send_draft_preview(context.bot, msg.chat_id, draft)
+            await msg.reply_text(
+                f"⏰ ¿Cómo programamos el Consejo #{draft.id}?",
+                reply_markup=_build_schedule_keyboard(draft.id, "consejo"),
+            )
+            return
+
+        if user:
+            self.db.set_dialog_state(user.id, "await_consejo", {"kind": "consejo"})
+        kb = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("✨ Crear consejo con IA ahora", callback_data="wizard_ai:consejo")],
+                [InlineKeyboardButton("🔁 Programar rutina diaria (pedir hora)", callback_data="wizard_daily:consejo")],
+            ]
+        )
+        await msg.reply_text(
+            "💡 *Sección Consejos Virales*\n"
+            "Envíame un texto, foto o video para convertirlo en consejo viral, o elige una opción rápida:",
+            reply_markup=kb,
+        )
+
+    async def cmd_historia(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        raw_topic = " ".join(context.args or []).strip()
+        user = update.effective_user
+        msg = update.effective_message
+        if raw_topic:
+            wait_msg = await msg.reply_text("🎬 Creando Historia con IA e imagen...")
+            content = await generate_creative_content(kind="historia", topic=raw_topic, settings=self.settings, db=self.db)
+            draft = self.db.create_draft(
+                content=content,
+                include_attribution=False,
+                category=PostCategory.LEYENDA,
+                slogan=self.settings.page_slogan,
+            )
+            await wait_msg.delete()
+            await self.send_draft_preview(context.bot, msg.chat_id, draft)
+            await msg.reply_text(
+                f"⏰ ¿Cómo programamos la Historia #{draft.id}?",
+                reply_markup=_build_schedule_keyboard(draft.id, "historia"),
+            )
+            return
+
+        if user:
+            self.db.set_dialog_state(user.id, "await_story", {"kind": "historia"})
+        kb = InlineKeyboardMarkup(
+            [
+                [InlineKeyboardButton("✨ Crear historia con IA ahora", callback_data="wizard_ai:historia")],
+                [InlineKeyboardButton("🔁 Programar rutina diaria (pedir hora)", callback_data="wizard_daily:historia")],
+            ]
+        )
+        await msg.reply_text(
+            "🎬 *Sección Historias (video, foto o relato)*\n"
+            "Envíame ahora el *video*, *foto* o *texto* de tu historia y te preguntaré a qué hora o si quieres publicarlo todos los días:",
+            reply_markup=kb,
+        )
+
+    async def cmd_programados(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        scheduled = self.db.list_scheduled_drafts(limit=15)
+        routines = self.db.list_daily_routines()
+        lines = [
+            f"⏰ *Programación y Espaciado* (mín. {self.settings.min_publish_interval_minutes} min entre publicaciones)\n"
+        ]
+        if scheduled:
+            lines.append("*En cola por salir:*")
+            for d in scheduled:
+                lines.append(
+                    f"• #{d.id} [{CATEGORY_LABELS.get(d.category, d.category.value)}] → {format_local_schedule(d.scheduled_for)}"
+                )
+        else:
+            lines.append("• Sin borradores programados en espera.")
+
+        lines.append("\n*Rutinas diarias activas:*")
+        buttons: list[list[InlineKeyboardButton]] = []
+        if routines:
+            for r in routines:
+                state = "✅" if r.enabled else "⏸"
+                kind_lbl = "💡 Consejo Viral" if r.kind == "consejo" else "🎬 Historia"
+                lines.append(f"• #{r.id} {state} {kind_lbl} · {r.daily_time} diario ({r.topic or 'IA automática'})")
+                buttons.append(
+                    [
+                        InlineKeyboardButton(
+                            f"{'⏸ Pausar' if r.enabled else '▶️ Activar'} #{r.id}",
+                            callback_data=f"rtog:{r.id}",
+                        ),
+                        InlineKeyboardButton(f"🗑 Borrar #{r.id}", callback_data=f"rdel:{r.id}"),
+                    ]
+                )
+        else:
+            lines.append("• Sin rutinas diarias (usa /consejo o /historia para crear una).")
+
+        await update.effective_message.reply_text(
+            "\n".join(lines),
+            reply_markup=InlineKeyboardMarkup(buttons) if buttons else None,
+        )
 
     # --- Mensajes directos (links, fotos, texto) ---
 
@@ -697,10 +845,16 @@ class TelegramController:
                     await msg.reply_text("El borrador ya no existe.")
                 return
 
+        dialog_state = self.db.get_dialog_state(user.id) if (is_admin and user) else None
+        dialog_flow = dialog_state[0] if dialog_state else None
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
-        if not is_admin and chosen_cat is None:
+        if is_admin and chosen_cat is None and dialog_flow == "await_story":
+            chosen_cat = PostCategory.LEYENDA
+        elif is_admin and chosen_cat is None and dialog_flow == "await_consejo":
+            chosen_cat = PostCategory.CONSEJO
+        elif not is_admin and chosen_cat is None:
             chosen_cat = PostCategory.COMUNIDAD
         source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
@@ -719,6 +873,13 @@ class TelegramController:
             slogan=self.settings.page_slogan,
         )
         await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
+        if is_admin and user and dialog_flow in ("await_story", "await_consejo"):
+            self.db.clear_dialog_state(user.id)
+            kind = "consejo" if dialog_flow == "await_consejo" else "historia"
+            await msg.reply_text(
+                f"⏰ ¿A qué hora o con qué frecuencia publicamos #{draft.id}?",
+                reply_markup=_build_schedule_keyboard(draft.id, kind),
+            )
 
     async def handle_video_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
@@ -740,10 +901,16 @@ class TelegramController:
             )
             return
 
+        dialog_state = self.db.get_dialog_state(user.id) if (is_admin and user) else None
+        dialog_flow = dialog_state[0] if dialog_state else None
         caption_text = (msg.caption or "").strip()
         urls = extract_urls_from_text(caption_text)
         chosen_cat, clean_body = _parse_category_prefix(caption_text)
-        if not is_admin and chosen_cat is None:
+        if is_admin and chosen_cat is None and dialog_flow == "await_story":
+            chosen_cat = PostCategory.LEYENDA
+        elif is_admin and chosen_cat is None and dialog_flow == "await_consejo":
+            chosen_cat = PostCategory.CONSEJO
+        elif not is_admin and chosen_cat is None:
             chosen_cat = PostCategory.COMUNIDAD
         source_label = "Telegram" if is_admin else "Buzón Ciudadano"
         content = ExtractedContent(
@@ -762,6 +929,13 @@ class TelegramController:
         )
         await wait_msg.delete()
         await self._deliver_draft(context.bot, msg.chat_id, user, draft, not is_admin, msg)
+        if is_admin and user and dialog_flow in ("await_story", "await_consejo"):
+            self.db.clear_dialog_state(user.id)
+            kind = "consejo" if dialog_flow == "await_consejo" else "historia"
+            await msg.reply_text(
+                f"⏰ ¿Cuándo programamos el video #{draft.id}?",
+                reply_markup=_build_schedule_keyboard(draft.id, kind),
+            )
 
     async def cmd_redactar(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.is_authorized(update.effective_user.id if update.effective_user else None):
@@ -908,6 +1082,71 @@ class TelegramController:
                     await msg.reply_text("El borrador ya no existe.")
                 return
 
+            dialog_state = self.db.get_dialog_state(user.id)
+            if dialog_state is not None:
+                flow, payload = dialog_state
+                if flow == "await_time":
+                    parsed = parse_local_time_hhmm(text)
+                    if not parsed:
+                        await msg.reply_text(
+                            "No entendí esa hora. Escríbela por ejemplo como `09:00`, `18:30` o `7:30 pm` (o /cancelar)."
+                        )
+                        return
+                    h, m = parsed
+                    hhmm = f"{h:02d}:{m:02d}"
+                    mode = str(payload.get("mode") or "once")
+                    kind = str(payload.get("kind") or "historia")
+                    target_draft_id = int(payload.get("draft_id") or 0)
+                    self.db.clear_dialog_state(user.id)
+
+                    if mode == "once" and target_draft_id > 0:
+                        slot_utc, when_lbl = compute_next_occurrence_utc(h, m)
+                        sched = self.db.schedule_draft(target_draft_id, slot_utc)
+                        if sched:
+                            await msg.reply_text(f"⏰ Borrador #{sched.id} programado para *{when_lbl}* (FB + Portal).")
+                        else:
+                            await msg.reply_text("Ese borrador ya no existe.")
+                        return
+
+                    attached = self.db.get_draft(target_draft_id) if target_draft_id > 0 else None
+                    routine = self.db.create_daily_routine(
+                        kind=kind,
+                        daily_time=hhmm,
+                        topic=str(payload.get("topic") or (attached.title or "" if attached else "")),
+                        media_paths=attached.local_media_paths if attached else [],
+                        caption=attached.raw_body or attached.caption if attached else "",
+                    )
+                    kind_lbl = "💡 Consejo Viral" if routine.kind == "consejo" else "🎬 Historia"
+                    await msg.reply_text(
+                        f"🔁 Rutina diaria #{routine.id} ({kind_lbl}) activada: todos los días a las *{hhmm}*."
+                    )
+                    return
+
+                if flow in ("await_story", "await_consejo") and not extract_urls_from_text(text):
+                    self.db.clear_dialog_state(user.id)
+                    kind = "consejo" if flow == "await_consejo" else "historia"
+                    cat = PostCategory.CONSEJO if kind == "consejo" else PostCategory.LEYENDA
+                    wait_msg = await msg.reply_text("✨ Redactando y creando imagen con IA...")
+                    content = await generate_creative_content(
+                        kind=kind,
+                        topic=text,
+                        settings=self.settings,
+                        db=self.db,
+                    )
+                    draft = self.db.create_draft(
+                        content=content,
+                        include_attribution=False,
+                        category=cat,
+                        slogan=self.settings.page_slogan,
+                    )
+                    await wait_msg.delete()
+                    await self.send_draft_preview(context.bot, msg.chat_id, draft)
+                    await msg.reply_text(
+                        f"⏰ ¿Cuándo programamos #{draft.id}?",
+                        reply_markup=_build_schedule_keyboard(draft.id, kind),
+                    )
+                    return
+
         if is_admin and text.lower().startswith(("crea imagen ", "crear imagen ")):
             topic_arg = text.split(maxsplit=2)[2].strip() if len(text.split(maxsplit=2)) == 3 else ""
             if topic_arg:
@@ -1016,10 +1255,107 @@ class TelegramController:
 
         parts = query.data.split(":")
         action = parts[0]
+
+        if action == "wizard_ai" and len(parts) >= 2:
+            kind = "consejo" if parts[1] == "consejo" else "historia"
+            cat = PostCategory.CONSEJO if kind == "consejo" else PostCategory.LEYENDA
+            if user_id is not None:
+                self.db.clear_dialog_state(user_id)
+            await query.answer("Generando con IA...")
+            content = await generate_creative_content(kind=kind, topic="", settings=self.settings, db=self.db)
+            draft = self.db.create_draft(
+                content=content,
+                include_attribution=False,
+                category=cat,
+                slogan=self.settings.page_slogan,
+            )
+            if query.message:
+                await self.send_draft_preview(context.bot, query.message.chat_id, draft)
+                await query.message.reply_text(
+                    f"⏰ ¿Cuándo programamos #{draft.id}?",
+                    reply_markup=_build_schedule_keyboard(draft.id, kind),
+                )
+            return
+
+        if action == "wizard_daily" and len(parts) >= 2:
+            kind = "consejo" if parts[1] == "consejo" else "historia"
+            assert user_id is not None
+            self.db.set_dialog_state(user_id, "await_time", {"draft_id": 0, "mode": "daily", "kind": kind})
+            await query.answer("Escribe la hora diaria")
+            if query.message:
+                await query.message.reply_text(
+                    f"🔁 ¿A qué hora quieres publicar *{'Consejos Virales' if kind == 'consejo' else 'Historias'}* TODOS LOS DÍAS?\n"
+                    "Ejemplo: `09:00`, `14:30` o `7:30 pm` (o /cancelar)."
+                )
+            return
+
+        if action in ("rtog", "rdel") and len(parts) >= 2 and parts[1].isdigit():
+            routine_id = int(parts[1])
+            routine = self.db.get_daily_routine(routine_id)
+            if not routine:
+                await query.answer("La rutina ya no existe", show_alert=True)
+                return
+            if action == "rtog":
+                self.db.toggle_daily_routine(routine_id, not routine.enabled)
+                await query.answer("Pausada" if routine.enabled else "Activada")
+                if query.message:
+                    await query.message.reply_text(
+                        f"🔁 Rutina #{routine_id} {'pausada' if routine.enabled else 'activada'}."
+                    )
+            else:
+                self.db.delete_daily_routine(routine_id)
+                await query.answer("Rutina eliminada")
+                if query.message:
+                    await query.message.reply_text(f"🗑 Rutina diaria #{routine_id} eliminada.")
+            return
+
+        if len(parts) < 2 or not parts[1].isdigit():
+            await query.answer("Acción no válida")
+            return
+
         draft_id = int(parts[1])
         draft = self.db.get_draft(draft_id)
         if not draft:
             await query.answer("Borrador no encontrado", show_alert=True)
+            return
+
+        if action == "sched":
+            kind = "consejo" if draft.category == PostCategory.CONSEJO else "historia"
+            await query.answer("Elige horario")
+            if query.message:
+                await query.message.reply_text(
+                    f"⏰ Programación para borrador #{draft_id} (espaciado mínimo: {self.settings.min_publish_interval_minutes} min):",
+                    reply_markup=_build_schedule_keyboard(draft_id, kind),
+                )
+            return
+
+        if action == "schedauto":
+            slot_utc = compute_spaced_slot_utc(
+                self.db,
+                self.settings.min_publish_interval_minutes,
+                min_delay_minutes=max(1, self.settings.min_publish_interval_minutes),
+            )
+            self.db.schedule_draft(draft_id, slot_utc)
+            lbl = format_local_schedule(slot_utc)
+            await query.answer(f"Programado {lbl}")
+            await self._update_message_status(query, f"⏳ Borrador #{draft_id} programado automáticamente → {lbl}")
+            return
+
+        if action == "schedpick" and len(parts) >= 3:
+            mode = parts[2]
+            kind = parts[3] if len(parts) >= 4 else ("consejo" if draft.category == PostCategory.CONSEJO else "historia")
+            assert user_id is not None
+            self.db.set_dialog_state(
+                user_id,
+                "await_time",
+                {"draft_id": draft_id, "mode": mode, "kind": kind},
+            )
+            await query.answer("Indica la hora")
+            if query.message:
+                freq = "TODOS LOS DÍAS" if mode == "daily" else "una vez (hoy o mañana)"
+                await query.message.reply_text(
+                    f"🕒 ¿A qué hora lo programo ({freq})?\nEjemplo: `09:00`, `18:30` o `7:30 pm` (o /cancelar)."
+                )
             return
 
         if action == "attr":
@@ -1270,6 +1606,31 @@ class TelegramController:
         except Exception:
             logger.exception("Error creando respaldo automático diario")
 
+    async def scheduled_publish_queue_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        results = await run_scheduled_tick(
+            self.db,
+            self.settings,
+            self.publisher,
+            web_exporter=self.web_exporter,
+        )
+        if not results:
+            return
+        chat_id = self.settings.telegram_admin_chat_id
+        if not chat_id and self.settings.telegram_allowed_user_ids:
+            chat_id = self.settings.telegram_allowed_user_ids[0]
+        if not chat_id:
+            return
+        for draft, outcome in results:
+            badge = outcome.badge(has_web=self.web_exporter is not None)
+            title = (draft.title or "").strip() or (draft.caption.splitlines()[0] if draft.caption else f"Nota #{draft.id}")
+            try:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=f"⏰ #{draft.id} · {badge}\n{title[:120]}",
+                )
+            except Exception:
+                logger.warning("No se pudo avisar publicación programada #%s", draft.id)
+
     async def cmd_qr(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.is_authorized(update.effective_user.id if update.effective_user else None):
             await self._reject_unauthorized(update)
@@ -1321,6 +1682,9 @@ class TelegramController:
 BOT_COMMANDS: list[tuple[str, str]] = [
     ("start", "Inicio e instrucciones"),
     ("pendientes", "Ver borradores por aprobar"),
+    ("consejo", "Consejo viral (diario o programado)"),
+    ("historia", "Historia con video o foto (programar)"),
+    ("programados", "Ver cola programada y rutinas"),
     ("revisar", "Revisar páginas ahora"),
     ("redactar", "Redactar nota con IA"),
     ("creaimagen", "Crear imagen para nota o tema"),
@@ -1383,6 +1747,9 @@ def build_application(
     app.add_handler(CommandHandler(["eliminar", "delete"], controller.cmd_delete_source))
     app.add_handler(CommandHandler(["revisar", "check"], controller.cmd_check_now))
     app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
+    app.add_handler(CommandHandler(["consejo", "consejos"], controller.cmd_consejo))
+    app.add_handler(CommandHandler(["historia", "historias"], controller.cmd_historia))
+    app.add_handler(CommandHandler(["programados", "agenda"], controller.cmd_programados))
     app.add_handler(CommandHandler(["redactar", "write"], controller.cmd_redactar))
     app.add_handler(CommandHandler(["creaimagen", "crear_imagen", "imagen"], controller.cmd_creaimagen))
     app.add_handler(CommandHandler(["estado", "status"], controller.cmd_status))
@@ -1413,6 +1780,11 @@ def build_application(
         )
 
     if app.job_queue:
+        app.job_queue.run_repeating(
+            controller.scheduled_publish_queue_job,
+            interval=60,
+            first=35,
+        )
         app.job_queue.run_repeating(
             controller.scheduled_daily_backup_job,
             interval=24 * 60 * 60,

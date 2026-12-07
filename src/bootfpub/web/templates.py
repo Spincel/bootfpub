@@ -6,8 +6,10 @@ from html import escape
 from pathlib import Path
 
 from bootfpub.config import Settings
+from bootfpub.content_scheduler import format_local_schedule
 from bootfpub.models import (
     CATEGORY_LABELS,
+    DailyRoutine,
     DraftPost,
     DraftStatus,
     LogoBankEntry,
@@ -28,6 +30,7 @@ def render_dashboard(
     drafts: list[DraftPost],
     word_filters: list[WordFilterRule] = (),
     logo_bank: list[LogoBankEntry] = (),
+    routines: list[DailyRoutine] = (),
     status_filter: str | None = None,
     flash_message: str | None = None,
     flash_kind: str = "info",
@@ -76,6 +79,10 @@ def render_dashboard(
     logos_html = "".join(_render_logo_bank_item(lg) for lg in logo_bank)
     if not logos_html:
         logos_html = '<p class="empty-state">Aún no se han guardado logos externos; se irán guardando automáticamente cuando Gemini Visión detecte marcas de otros medios.</p>'
+
+    routines_html = "".join(_render_routine_item(r) for r in routines)
+    if not routines_html:
+        routines_html = '<p class="empty-state">Aún no hay rutinas diarias configuradas. Agrega una aquí o usa /consejo / /historia en Telegram.</p>'
 
     source_cat_options = _render_category_options(PostCategory.AUTO, include_auto=True)
     portal_url = escape((settings.web_site_domain or "https://zumbidoinformativo.online").rstrip("/"))
@@ -660,6 +667,7 @@ def render_dashboard(
           <nav class="filter-pills" aria-label="Filtrar publicaciones">
             {_filter_link("Todos", None, status_filter)}
             {_filter_link("Pendientes", DraftStatus.PENDING.value, status_filter)}
+            {_filter_link("Programados", DraftStatus.SCHEDULED.value, status_filter)}
             {_filter_link("Publicados", DraftStatus.PUBLISHED.value, status_filter)}
             {_filter_link("Fallidos", DraftStatus.FAILED.value, status_filter)}
             {_filter_link("Descartados", DraftStatus.DISCARDED.value, status_filter)}
@@ -821,6 +829,26 @@ def render_dashboard(
           </div>
         </section>
       </div>
+
+      <section class="panel" aria-labelledby="routines-heading" style="margin-bottom:1.1rem;">
+        <h2 id="routines-heading">⏰ Rutinas Diarias y Espaciado Anti-Spam</h2>
+        <p class="sub" style="margin-bottom:0.85rem;">
+          Intervalo mínimo entre publicaciones consecutivas: <strong>{settings.min_publish_interval_minutes} min</strong>.
+          Configura publicaciones automáticas diarias de <em>Consejos Virales</em> o <em>Historias</em> a una hora fija.
+        </p>
+        <form action="/routines" method="POST" class="inline-form" style="margin-bottom:0.9rem;">
+          <select name="kind" aria-label="Tipo de rutina">
+            <option value="consejo">💡 Consejo Viral</option>
+            <option value="historia">🎬 Historia / Leyenda</option>
+          </select>
+          <input type="time" name="daily_time" value="09:00" required style="width:auto;min-height:38px;">
+          <input type="text" name="topic" placeholder="Tema opcional (vacío = IA elige tema fresco)" style="min-width:240px;flex:1;min-height:38px;">
+          <button type="submit" class="primary">➕ Agregar rutina diaria</button>
+        </form>
+        <div class="sources-grid">
+          {routines_html}
+        </div>
+      </section>
 
       <section class="panel" aria-labelledby="logo-bank-heading">
         <h2 id="logo-bank-heading">🛡 Banco de Logos Detectados ({len(logo_bank)})</h2>
@@ -1086,9 +1114,33 @@ def _render_draft_media_html(draft: DraftPost) -> tuple[str, int, int]:
     return "", 0, 0
 
 
+def _render_routine_item(r: DailyRoutine) -> str:
+    label = "💡 Consejo Viral" if r.kind == "consejo" else "🎬 Historia / Leyenda"
+    badge = '<span class="badge badge-ok">Activa</span>' if r.enabled else '<span class="badge badge-neutral">Pausada</span>'
+    toggle_lbl = "Pausar" if r.enabled else "Activar"
+    topic_txt = escape(r.topic) if r.topic else "Tema automático con IA"
+    last_txt = escape(r.last_run_date or "aún sin ejecutar")
+    return f"""
+    <article class="source-card">
+      <div class="source-top">
+        <div>
+          <strong>#{r.id} · {label} · 🕒 {escape(r.daily_time)} diario</strong>
+          <div class="meta">{topic_txt} · Última ejecución: {last_txt}</div>
+        </div>
+        {badge}
+      </div>
+      <div class="btn-row">
+        <form action="/routines/{r.id}/toggle" method="POST"><button type="submit" class="sm">{toggle_lbl}</button></form>
+        <form action="/routines/{r.id}/delete" method="POST"><button type="submit" class="sm danger">🗑 Eliminar</button></form>
+      </div>
+    </article>
+    """
+
+
 def _render_draft_card(draft: DraftPost) -> str:
     badge_map = {
         DraftStatus.PENDING: '<span class="badge badge-warn">Pendiente</span>',
+        DraftStatus.SCHEDULED: f'<span class="badge badge-gold">⏰ Programado {escape(format_local_schedule(draft.scheduled_for))}</span>',
         DraftStatus.PUBLISHED: '<span class="badge badge-ok">Publicado</span>',
         DraftStatus.DISCARDED: '<span class="badge badge-neutral">Descartado</span>',
         DraftStatus.FAILED: '<span class="badge badge-err">Con error</span>',
@@ -1131,7 +1183,7 @@ def _render_draft_card(draft: DraftPost) -> str:
         fb_html = f'<div class="meta">{fb_label}</div>'
 
     footer_html = ""
-    if draft.status in (DraftStatus.PENDING, DraftStatus.FAILED):
+    if draft.status in (DraftStatus.PENDING, DraftStatus.FAILED, DraftStatus.SCHEDULED):
         cat_opts = _render_category_options(draft.category, include_auto=False)
         attr_checked = " checked" if draft.include_attribution else ""
         photo_controls = ""
@@ -1186,6 +1238,11 @@ def _render_draft_card(draft: DraftPost) -> str:
             </form>
             <form action="/drafts/{draft.id}/publish-web" method="POST">
               <button type="submit">🌐 Solo portal web</button>
+            </form>
+            <form action="/drafts/{draft.id}/schedule" method="POST" class="inline-form">
+              <input type="time" name="publish_time" value="18:00" style="width:auto;min-height:36px;" aria-label="Hora programada">
+              <button type="submit" name="mode" value="time" class="sm">⏰ Programar hora</button>
+              <button type="submit" name="mode" value="auto" class="sm">⏳ Espaciar</button>
             </form>
             <form action="/drafts/{draft.id}/discard" method="POST">
               <button type="submit" class="danger">🗑 Descartar</button>

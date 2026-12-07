@@ -205,6 +205,23 @@ _CATEGORY_KEYWORDS: dict[PostCategory, tuple[str, ...]] = {
         "alumbrado",
         "audiencia zumba",
     ),
+    PostCategory.CONSEJO: (
+        "consejo",
+        "consejos",
+        "tip",
+        "tips",
+        "truco",
+        "ahorra",
+        "ahorrar",
+        "hábito",
+        "habito",
+        "bienestar",
+        "productividad",
+        "recomendación",
+        "recomendacion",
+        "sabías que",
+        "sabias que",
+    ),
 }
 
 _NOISE_PATTERNS = (
@@ -312,6 +329,11 @@ _LEAD_INS: dict[PostCategory, tuple[str, ...]] = {
         "La voz de nuestra comunidad se hace presente:",
         "Ciudadanos nos comparten esta situación:",
     ),
+    PostCategory.CONSEJO: (
+        "Un hábito práctico que marca diferencia en tu día:",
+        "Toma nota de esta recomendación útil para la vida diaria:",
+        "Dato práctico que vale la pena aplicar y compartir:",
+    ),
 }
 
 _OPENERS: dict[PostCategory, tuple[str, ...]] = {
@@ -349,6 +371,11 @@ _OPENERS: dict[PostCategory, tuple[str, ...]] = {
         "🗣️ REPORTE CIUDADANO |",
         "🦟 ZUMBANDO LA COMUNIDAD |",
     ),
+    PostCategory.CONSEJO: (
+        "💡 CONSEJO DEL DÍA |",
+        "✨ DATO ÚTIL PARA TU DÍA |",
+        "🔥 CONSEJO VIRAL |",
+    ),
 }
 
 _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
@@ -380,6 +407,10 @@ _CLOSERS: dict[PostCategory, tuple[str, ...]] = {
         "¿Pasa algo similar en tu colonia? Escríbenos a nuestro buzón ciudadano.",
         "La Audiencia Zumba: tu reporte también es noticia.",
     ),
+    PostCategory.CONSEJO: (
+        "Guarda este consejo y compártelo con alguien a quien le pueda servir hoy.",
+        "¿Ya aplicabas este tip o conoces otro mejor? Cuéntanos en los comentarios.",
+    ),
 }
 
 
@@ -397,6 +428,7 @@ def detect_category_with_confidence(title: str | None, body: str) -> tuple[PostC
 
     priority = [
         PostCategory.COMUNIDAD,
+        PostCategory.CONSEJO,
         PostCategory.SUCESO,
         PostCategory.LEYENDA,
         PostCategory.DEPORTES,
@@ -510,6 +542,7 @@ _CATEGORY_TAGS: dict[PostCategory, str] = {
     PostCategory.NACIONAL: "🇲🇽 #Nacional",
     PostCategory.CULTURA: "🎭 #Cultura",
     PostCategory.COMUNIDAD: "📣 #LaAudienciaZumba",
+    PostCategory.CONSEJO: "💡 #ConsejosVirales",
 }
 
 _STANDALONE_PREFIX_LABELS = {

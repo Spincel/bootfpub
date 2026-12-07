@@ -31,6 +31,7 @@ class Settings(BaseSettings):
 
     dry_run: bool = True
     poll_interval_minutes: int = 15
+    min_publish_interval_minutes: int = 20
     max_items_per_source: int = 5
 
     db_path: str = "data/bootfpub.db"

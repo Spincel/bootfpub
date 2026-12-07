@@ -15,6 +15,7 @@ from bootfpub.editorial import (
     format_editorial_post,
 )
 from bootfpub.models import (
+    DailyRoutine,
     DraftPost,
     DraftStatus,
     ExtractedContent,
@@ -125,6 +126,25 @@ class Database:
                 created_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS user_dialog_state (
+                user_id INTEGER PRIMARY KEY,
+                flow TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS daily_routines (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                daily_time TEXT NOT NULL,
+                topic TEXT NOT NULL DEFAULT '',
+                media_paths_json TEXT NOT NULL DEFAULT '[]',
+                caption TEXT NOT NULL DEFAULT '',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                last_run_date TEXT,
+                created_at TEXT NOT NULL
+            );
+
             CREATE INDEX IF NOT EXISTS idx_drafts_status ON drafts(status);
             CREATE INDEX IF NOT EXISTS idx_sources_enabled ON sources(enabled);
             CREATE INDEX IF NOT EXISTS idx_submissions_user_time ON submissions_log(user_id, created_at);
@@ -141,6 +161,7 @@ class Database:
         self._ensure_column("drafts", "single_photo_only", "INTEGER NOT NULL DEFAULT 0")
         self._ensure_column("drafts", "source_published_at", "TEXT")
         self._ensure_column("drafts", "event_cluster_id", "TEXT")
+        self._ensure_column("drafts", "scheduled_for", "TEXT")
         self._ensure_column("user_edit_state", "edit_mode", "TEXT NOT NULL DEFAULT 'text'")
 
         existing_filters = self._conn.execute("SELECT COUNT(*) FROM word_filters").fetchone()[0]
@@ -151,6 +172,7 @@ class Database:
             )
 
         self._conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_cluster ON drafts(event_cluster_id)")
+        self._conn.execute("CREATE INDEX IF NOT EXISTS idx_drafts_scheduled ON drafts(status, scheduled_for)")
         self._conn.commit()
 
     def _ensure_column(self, table: str, column: str, definition: str) -> None:
@@ -555,6 +577,157 @@ class Database:
         self._conn.commit()
         return self.get_draft(draft_id)
 
+    def schedule_draft(self, draft_id: int, scheduled_for_iso: str) -> DraftPost | None:
+        self._conn.execute(
+            """
+            UPDATE drafts
+            SET status = ?, scheduled_for = ?, error_message = NULL
+            WHERE id = ?
+            """,
+            (DraftStatus.SCHEDULED.value, scheduled_for_iso, draft_id),
+        )
+        self._conn.commit()
+        return self.get_draft(draft_id)
+
+    def list_due_scheduled_drafts(self, now_iso: str | None = None, limit: int = 10) -> list[DraftPost]:
+        cutoff = now_iso or _utc_now_iso()
+        rows = self._conn.execute(
+            """
+            SELECT * FROM drafts
+            WHERE status = ? AND scheduled_for IS NOT NULL AND scheduled_for <= ?
+            ORDER BY scheduled_for ASC, id ASC
+            LIMIT ?
+            """,
+            (DraftStatus.SCHEDULED.value, cutoff, limit),
+        ).fetchall()
+        return [self._row_to_draft(r) for r in rows]
+
+    def list_scheduled_drafts(self, limit: int = 30) -> list[DraftPost]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM drafts
+            WHERE status = ?
+            ORDER BY scheduled_for ASC, id ASC
+            LIMIT ?
+            """,
+            (DraftStatus.SCHEDULED.value, limit),
+        ).fetchall()
+        return [self._row_to_draft(r) for r in rows]
+
+    def get_latest_publish_or_scheduled_iso(self) -> tuple[str | None, str | None]:
+        pub_row = self._conn.execute(
+            """
+            SELECT published_at FROM drafts
+            WHERE status = ? AND published_at IS NOT NULL
+            ORDER BY published_at DESC LIMIT 1
+            """,
+            (DraftStatus.PUBLISHED.value,),
+        ).fetchone()
+        sched_row = self._conn.execute(
+            """
+            SELECT scheduled_for FROM drafts
+            WHERE status = ? AND scheduled_for IS NOT NULL
+            ORDER BY scheduled_for DESC LIMIT 1
+            """,
+            (DraftStatus.SCHEDULED.value,),
+        ).fetchone()
+        return (
+            str(pub_row["published_at"]) if pub_row and pub_row["published_at"] else None,
+            str(sched_row["scheduled_for"]) if sched_row and sched_row["scheduled_for"] else None,
+        )
+
+    # --- Rutinas diarias programadas ---
+
+    def create_daily_routine(
+        self,
+        *,
+        kind: str,
+        daily_time: str,
+        topic: str = "",
+        media_paths: list[str] | None = None,
+        caption: str = "",
+    ) -> DailyRoutine:
+        cur = self._conn.execute(
+            """
+            INSERT INTO daily_routines (kind, daily_time, topic, media_paths_json, caption, enabled, created_at)
+            VALUES (?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                kind.strip().lower(),
+                daily_time.strip(),
+                topic.strip(),
+                json.dumps(media_paths or []),
+                caption.strip(),
+                _utc_now_iso(),
+            ),
+        )
+        self._conn.commit()
+        return self.get_daily_routine(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def get_daily_routine(self, routine_id: int) -> DailyRoutine | None:
+        row = self._conn.execute("SELECT * FROM daily_routines WHERE id = ?", (routine_id,)).fetchone()
+        return self._row_to_routine(row) if row else None
+
+    def list_daily_routines(self, only_enabled: bool = False) -> list[DailyRoutine]:
+        query = "SELECT * FROM daily_routines"
+        if only_enabled:
+            query += " WHERE enabled = 1"
+        query += " ORDER BY daily_time ASC, id ASC"
+        return [self._row_to_routine(r) for r in self._conn.execute(query).fetchall()]
+
+    def toggle_daily_routine(self, routine_id: int, enabled: bool) -> bool:
+        cur = self._conn.execute(
+            "UPDATE daily_routines SET enabled = ? WHERE id = ?",
+            (int(enabled), routine_id),
+        )
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def delete_daily_routine(self, routine_id: int) -> bool:
+        cur = self._conn.execute("DELETE FROM daily_routines WHERE id = ?", (routine_id,))
+        self._conn.commit()
+        return cur.rowcount > 0
+
+    def mark_routine_ran(self, routine_id: int, run_date: str) -> None:
+        self._conn.execute(
+            "UPDATE daily_routines SET last_run_date = ? WHERE id = ?",
+            (run_date, routine_id),
+        )
+        self._conn.commit()
+
+    # --- Asistentes / estados de diálogo en Telegram ---
+
+    def set_dialog_state(self, user_id: int, flow: str, payload: dict[str, object] | None = None) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO user_dialog_state (user_id, flow, payload_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                flow = excluded.flow,
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, flow, json.dumps(payload or {}), _utc_now_iso()),
+        )
+        self._conn.commit()
+
+    def get_dialog_state(self, user_id: int) -> tuple[str, dict[str, object]] | None:
+        row = self._conn.execute(
+            "SELECT flow, payload_json FROM user_dialog_state WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            payload = json.loads(row["payload_json"] or "{}")
+        except ValueError:
+            payload = {}
+        return str(row["flow"]), payload if isinstance(payload, dict) else {}
+
+    def clear_dialog_state(self, user_id: int) -> None:
+        self._conn.execute("DELETE FROM user_dialog_state WHERE user_id = ?", (user_id,))
+        self._conn.commit()
+
     # --- Estado de edición en Telegram ---
 
     def set_editing_draft(self, user_id: int, draft_id: int, mode: str = "text") -> None:
@@ -774,4 +947,19 @@ class Database:
             published_at=row["published_at"],
             source_published_at=row["source_published_at"] if "source_published_at" in row.keys() else None,
             event_cluster_id=row["event_cluster_id"] if "event_cluster_id" in row.keys() else None,
+            scheduled_for=row["scheduled_for"] if "scheduled_for" in row.keys() else None,
+        )
+
+    @staticmethod
+    def _row_to_routine(row: sqlite3.Row) -> DailyRoutine:
+        return DailyRoutine(
+            id=int(row["id"]),
+            kind=str(row["kind"]),
+            daily_time=str(row["daily_time"]),
+            topic=str(row["topic"] or ""),
+            media_paths=json.loads(row["media_paths_json"] or "[]"),
+            caption=str(row["caption"] or ""),
+            enabled=bool(row["enabled"]),
+            last_run_date=row["last_run_date"],
+            created_at=str(row["created_at"]),
         )

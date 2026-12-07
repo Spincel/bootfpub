@@ -25,6 +25,7 @@ class PostCategory(StrEnum):
     NACIONAL = "nacional"
     CULTURA = "cultura"
     COMUNIDAD = "comunidad"
+    CONSEJO = "consejo"
 
 
 CATEGORY_LABELS: dict[PostCategory, str] = {
@@ -36,6 +37,7 @@ CATEGORY_LABELS: dict[PostCategory, str] = {
     PostCategory.NACIONAL: "🇲🇽 Nacional",
     PostCategory.CULTURA: "🎭 Cultura",
     PostCategory.COMUNIDAD: "📣 La Audiencia Zumba",
+    PostCategory.CONSEJO: "💡 Consejo Viral",
 }
 
 
@@ -43,6 +45,7 @@ class DraftStatus(StrEnum):
     """Estado de un borrador en la cola de publicación."""
 
     PENDING = "pending"
+    SCHEDULED = "scheduled"
     PUBLISHED = "published"
     DISCARDED = "discarded"
     FAILED = "failed"
@@ -127,6 +130,22 @@ class DraftPost:
     published_at: str | None = None
     source_published_at: str | None = None
     event_cluster_id: str | None = None
+    scheduled_for: str | None = None
+
+
+@dataclass(slots=True)
+class DailyRoutine:
+    """Rutina diaria programada de Consejos Virales o Historias."""
+
+    id: int
+    kind: str
+    daily_time: str
+    topic: str = ""
+    media_paths: list[str] = field(default_factory=list)
+    caption: str = ""
+    enabled: bool = True
+    last_run_date: str | None = None
+    created_at: str = ""
 
 
 @dataclass(slots=True)

@@ -7,6 +7,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from bootfpub.config import Settings
+from bootfpub.content_scheduler import (
+    compute_spaced_slot_utc,
+    format_local_schedule,
+    is_in_publish_cooldown,
+)
 from bootfpub.cross_source import (
     assign_event_cluster,
     distinct_cluster_sources,
@@ -127,6 +132,14 @@ class SourceMonitorService:
                 )
 
                 if source.auto_publish:
+                    if is_in_publish_cooldown(self.db, self.settings.min_publish_interval_minutes):
+                        slot = compute_spaced_slot_utc(self.db, self.settings.min_publish_interval_minutes)
+                        scheduled = self.db.schedule_draft(draft.id, slot) or draft
+                        if on_alert:
+                            await on_alert(
+                                f"⏰ Espaciado automático · #{scheduled.id} ({source.name}) → {format_local_schedule(slot)}"
+                            )
+                        continue
                     outcome = await publish_draft_with_fallback(
                         self.db,
                         self.publisher,
@@ -176,6 +189,15 @@ class SourceMonitorService:
                     handled_clusters.add(cluster_id)
                     best = pick_best_cluster_draft(cluster_drafts)
                     if best:
+                        if is_in_publish_cooldown(self.db, self.settings.min_publish_interval_minutes):
+                            slot = compute_spaced_slot_utc(self.db, self.settings.min_publish_interval_minutes)
+                            scheduled = self.db.schedule_draft(best.id, slot) or best
+                            self.db.discard_cluster_pending_others(cluster_id, keep_draft_id=best.id)
+                            if on_alert:
+                                await on_alert(
+                                    f"⏰ Tendencia ({len(sources_in_cluster)} medios) espaciada · #{scheduled.id} → {format_local_schedule(slot)}"
+                                )
+                            continue
                         outcome = await publish_draft_with_fallback(
                             self.db,
                             self.publisher,

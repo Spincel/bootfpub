@@ -26,6 +26,7 @@ _CATEGORY_THEMES: dict[PostCategory, dict[str, str]] = {
     PostCategory.NACIONAL: {"accent": "#b8860b", "bg1": "#15211b", "bg2": "#254032", "tag": "NACIONAL"},
     PostCategory.CULTURA: {"accent": "#9a6b3b", "bg1": "#221811", "bg2": "#452f20", "tag": "CULTURA"},
     PostCategory.COMUNIDAD: {"accent": "#34845f", "bg1": "#102419", "bg2": "#1d452f", "tag": "LA AUDIENCIA ZUMBA"},
+    PostCategory.CONSEJO: {"accent": "#d97706", "bg1": "#261a08", "bg2": "#4d3411", "tag": "CONSEJO VIRAL"},
     PostCategory.AUTO: {"accent": "#2d6a4f", "bg1": "#10231b", "bg2": "#1f4d36", "tag": "ZUMBIDO INFORMATIVO"},
 }
 

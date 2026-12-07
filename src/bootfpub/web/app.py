@@ -15,6 +15,12 @@ from starlette.routing import Route
 
 from bootfpub.backup import create_full_backup
 from bootfpub.config import Settings, update_env_values
+from bootfpub.content_scheduler import (
+    compute_next_occurrence_utc,
+    compute_spaced_slot_utc,
+    format_local_schedule,
+    parse_local_time_hhmm,
+)
 from bootfpub.db import Database
 from bootfpub.extractors.source_discovery import (
     SourceDiscoveryError,
@@ -61,15 +67,17 @@ def create_web_app(
         msg = request.query_params.get("msg")
         kind = request.query_params.get("kind", "info")
         sources = db.list_sources()
-        drafts = db.list_drafts(limit=30)
+        drafts = db.list_drafts(limit=40)
         word_filters = db.list_word_filters()
         logo_bank = db.list_logo_bank()
+        routines = db.list_daily_routines()
         html = render_dashboard(
             settings=settings,
             sources=sources,
             drafts=drafts,
             word_filters=word_filters,
             logo_bank=logo_bank,
+            routines=routines,
             status_filter=status,
             flash_message=msg,
             flash_kind=kind,
@@ -349,6 +357,57 @@ def create_web_app(
         res = await asyncio.to_thread(create_full_backup, settings, db, include_media=True)
         return FileResponse(res.zip_path, media_type="application/zip", filename=res.zip_path.name)
 
+    async def schedule_draft_route(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        form = await request.form()
+        mode = str(form.get("mode") or "time").strip()
+        raw_time = str(form.get("publish_time") or "").strip()
+        if mode == "auto" or not raw_time:
+            slot_utc = compute_spaced_slot_utc(
+                db,
+                settings.min_publish_interval_minutes,
+                min_delay_minutes=max(1, settings.min_publish_interval_minutes),
+            )
+            db.schedule_draft(draft_id, slot_utc)
+            return _redirect_with_flash(
+                f"⏳ Borrador #{draft_id} programado automáticamente para {format_local_schedule(slot_utc)}."
+            )
+        parsed = parse_local_time_hhmm(raw_time)
+        if not parsed:
+            return _redirect_with_flash("Hora inválida. Usa formato HH:MM (ej. 09:00 o 18:30).", "error")
+        slot_utc, label = compute_next_occurrence_utc(parsed[0], parsed[1])
+        db.schedule_draft(draft_id, slot_utc)
+        return _redirect_with_flash(f"⏰ Borrador #{draft_id} programado para {label}.")
+
+    async def add_routine_route(request: Request) -> RedirectResponse:
+        form = await request.form()
+        kind = "consejo" if str(form.get("kind") or "") == "consejo" else "historia"
+        raw_time = str(form.get("daily_time") or "").strip()
+        topic = str(form.get("topic") or "").strip()
+        parsed = parse_local_time_hhmm(raw_time)
+        if not parsed:
+            return _redirect_with_flash("Hora inválida para la rutina. Ej: 09:00 o 19:30.", "error")
+        hhmm = f"{parsed[0]:02d}:{parsed[1]:02d}"
+        routine = db.create_daily_routine(kind=kind, daily_time=hhmm, topic=topic)
+        return _redirect_with_flash(f"🔁 Rutina diaria #{routine.id} ({kind}) creada a las {hhmm}.")
+
+    async def toggle_routine_route(request: Request) -> RedirectResponse:
+        routine_id = int(request.path_params["routine_id"])
+        r = db.get_daily_routine(routine_id)
+        if not r:
+            return _redirect_with_flash("No existe esa rutina.", "error")
+        db.toggle_daily_routine(routine_id, not r.enabled)
+        return _redirect_with_flash(f"Rutina #{routine_id} {'pausada' if r.enabled else 'activada'}.")
+
+    async def delete_routine_route(request: Request) -> RedirectResponse:
+        routine_id = int(request.path_params["routine_id"])
+        if not db.delete_daily_routine(routine_id):
+            return _redirect_with_flash("No existe esa rutina.", "error")
+        return _redirect_with_flash(f"Rutina #{routine_id} eliminada.")
+
     async def sync_portal(request: Request) -> RedirectResponse:
         if not web_exporter:
             return _redirect_with_flash("Exportador web no configurado.", "error")
@@ -472,6 +531,9 @@ def create_web_app(
         Route("/facebook/connect", connect_fb_page, methods=["POST"]),
         Route("/backup/create", create_backup_post, methods=["POST"]),
         Route("/backup/download", download_backup, methods=["GET"]),
+        Route("/routines", add_routine_route, methods=["POST"]),
+        Route("/routines/{routine_id:int}/toggle", toggle_routine_route, methods=["POST"]),
+        Route("/routines/{routine_id:int}/delete", delete_routine_route, methods=["POST"]),
         Route("/portal/sync", sync_portal, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
@@ -485,6 +547,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/photos/clear", clear_draft_media, methods=["POST"]),
         Route("/drafts/{draft_id:int}/generate-image", generate_draft_image, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/schedule", schedule_draft_route, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish-web", publish_draft_web, methods=["POST"]),
         Route("/drafts/{draft_id:int}/republish-fb", republish_draft_fb, methods=["POST"]),
         Route("/drafts/{draft_id:int}/unpublish", unpublish_draft, methods=["POST"]),
