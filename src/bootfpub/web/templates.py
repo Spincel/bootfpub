@@ -760,10 +760,13 @@ def render_dashboard(
             Si creaste una página nueva (ej. <em>Zumbido Noticias</em>) o Meta invalidó la sesión tras un cambio de contraseña:
           </p>
           <ol class="sub" style="margin:0 0 0.85rem 1.2rem;padding:0;line-height:1.45;">
-            <li>Abre <strong>developers.facebook.com/tools/explorer</strong> con tu app seleccionada.</li>
-            <li>Asegura los permisos <code>pages_show_list</code>, <code>pages_manage_posts</code> y <code>pages_read_engagement</code>, y pulsa <strong>Generate Access Token</strong> (si te pide iniciar sesión con tu cuenta nueva, acéptalo).</li>
-            <li>En <em>Usuario o página</em>, selecciona tu página nueva (<strong>Zumbido Noticias</strong>), copia el token NUEVO generado hoy y pégalo abajo.</li>
+            <li>En el menú superior de Meta Developers entra a <strong>Herramientas → Explorador de la API Graph</strong> (o usa el botón de abajo).</li>
+            <li>A la derecha elige tu app <strong>ZancudoBot</strong>, agrega permisos <code>pages_show_list</code>, <code>pages_manage_posts</code> y <code>pages_read_engagement</code>, y pulsa el botón azul <strong>Generate Access Token / Generar token de acceso</strong>.</li>
+            <li>En <em>Usuario o página</em> selecciona <strong>Zumbido Noticias</strong>, copia el token NUEVO (<code>EAA...</code>) y pégalo abajo.</li>
           </ol>
+          <div class="btn-row" style="margin-bottom:0.85rem;">
+            <a class="btn-link" href="https://developers.facebook.com/tools/explorer/" target="_blank" rel="noopener noreferrer">↗ Abrir Explorador de la API Graph</a>
+          </div>
           <form action="/facebook/connect" method="POST" aria-labelledby="fb-connect-heading">
             <div class="field">
               <label for="fb-page-hint">Enlace, ID o nombre de la nueva página</label>
