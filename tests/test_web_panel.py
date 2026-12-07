@@ -140,5 +140,27 @@ async def test_web_dashboard_draft_edit_and_publish(tmp_path: Path) -> None:
             assert updated.caption == "Texto editado desde el panel"
             assert updated.status == DraftStatus.PUBLISHED
             assert updated.fb_post_id == f"dryrun_1511578112037084_{draft.id}"
+
+            r_check_fb = await client.post("/facebook/check")
+            assert r_check_fb.status_code == 303
+
+            draft_web = db.create_draft(
+                ExtractedContent(
+                    external_id="url:nota_web_only",
+                    source_name="Portal Test",
+                    title="Nota solo portal",
+                    body="Contenido exclusivo para portal web",
+                    link_url="https://portal.test/2",
+                )
+            )
+            r_pub_web = await client.post(f"/drafts/{draft_web.id}/publish-web")
+            assert r_pub_web.status_code == 303
+            updated_web = db.get_draft(draft_web.id)
+            assert updated_web.status == DraftStatus.PUBLISHED
+            assert updated_web.fb_post_id == f"web_only_{draft_web.id}"
+
+            r_unpub_web = await client.post(f"/drafts/{draft_web.id}/unpublish")
+            assert r_unpub_web.status_code == 303
+            assert db.get_draft(draft_web.id).status == DraftStatus.DISCARDED
     finally:
         db.close()

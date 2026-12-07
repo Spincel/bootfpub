@@ -640,6 +640,9 @@ def render_dashboard(
         <form action="/sources/check" method="POST">
           <button type="submit" class="primary">🔍 Revisar páginas ahora</button>
         </form>
+        <form action="/facebook/check" method="POST">
+          <button type="submit">🔌 Verificar FB</button>
+        </form>
         <form action="/portal/sync" method="POST">
           <button type="submit">🌐 Sincronizar portal</button>
         </form>
@@ -658,6 +661,7 @@ def render_dashboard(
             {_filter_link("Todos", None, status_filter)}
             {_filter_link("Pendientes", DraftStatus.PENDING.value, status_filter)}
             {_filter_link("Publicados", DraftStatus.PUBLISHED.value, status_filter)}
+            {_filter_link("Fallidos", DraftStatus.FAILED.value, status_filter)}
             {_filter_link("Descartados", DraftStatus.DISCARDED.value, status_filter)}
           </nav>
         </div>
@@ -1075,11 +1079,13 @@ def _render_draft_card(draft: DraftPost) -> str:
         if draft.error_message
         else ""
     )
-    fb_html = (
-        f'<div class="meta">Post ID en Facebook: <strong>{escape(draft.fb_post_id)}</strong> · {escape(draft.published_at or "")}</div>'
-        if draft.fb_post_id
-        else ""
-    )
+    fb_html = ""
+    if draft.fb_post_id:
+        if draft.fb_post_id.startswith("web_only_"):
+            fb_label = f"🌐 Publicado solo en portal web ({escape(draft.published_at or '')})"
+        else:
+            fb_label = f"Post ID en Facebook: <strong>{escape(draft.fb_post_id)}</strong> · {escape(draft.published_at or '')}"
+        fb_html = f'<div class="meta">{fb_label}</div>'
 
     footer_html = ""
     if draft.status in (DraftStatus.PENDING, DraftStatus.FAILED):
@@ -1128,6 +1134,9 @@ def _render_draft_card(draft: DraftPost) -> str:
             <form action="/drafts/{draft.id}/publish" method="POST">
               <button type="submit" class="primary">✅ Publicar en FB</button>
             </form>
+            <form action="/drafts/{draft.id}/publish-web" method="POST">
+              <button type="submit">🌐 Solo portal web</button>
+            </form>
             <form action="/drafts/{draft.id}/discard" method="POST">
               <button type="submit" class="danger">🗑 Descartar</button>
             </form>
@@ -1137,8 +1146,13 @@ def _render_draft_card(draft: DraftPost) -> str:
         </div>
         """
     else:
+        unpub_label = (
+            "🗑 Retirar del portal"
+            if (draft.fb_post_id or "").startswith("web_only_")
+            else "🗑 Eliminar de FB"
+        )
         unpub_btn = (
-            f'<form action="/drafts/{draft.id}/unpublish" method="POST"><button type="submit" class="sm danger">🗑 Eliminar de FB</button></form>'
+            f'<form action="/drafts/{draft.id}/unpublish" method="POST"><button type="submit" class="sm danger">{unpub_label}</button></form>'
             if draft.status == DraftStatus.PUBLISHED and draft.fb_post_id
             else ""
         )

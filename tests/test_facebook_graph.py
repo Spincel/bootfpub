@@ -108,3 +108,34 @@ def test_compose_message_never_leaks_facebook_or_unattributed_links() -> None:
     msg = FacebookPagePublisher._compose_message(draft)
     assert "facebook.com" not in msg
     assert msg == "Texto de Zumbido Informativo"
+
+
+async def test_verify_page_access_and_web_only_delete() -> None:
+    with respx.mock(assert_all_called=True) as router:
+        router.get("https://graph.facebook.com/v22.0/999").mock(
+            side_effect=[
+                httpx.Response(200, json={"id": "999", "name": "Zumbido", "is_published": True}),
+                httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "message": "This Page access token belongs to a Page that is not accessible.",
+                            "code": 190,
+                        }
+                    },
+                ),
+            ]
+        )
+        async with httpx.AsyncClient() as client:
+            pub = FacebookPagePublisher("999", "tok_secret", dry_run=False, client=client)
+            ok, msg_ok = await pub.verify_page_access()
+            assert ok is True
+            assert "Zumbido" in msg_ok
+
+            ok_bad, msg_bad = await pub.verify_page_access()
+            assert ok_bad is False
+            assert "190" in msg_bad
+            assert "no está accesible" in msg_bad
+
+            # Eliminar un borrador publicado solo en web no debe llamar a Meta Graph API
+            await pub.delete_post("web_only_42")

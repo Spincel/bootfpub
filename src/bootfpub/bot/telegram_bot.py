@@ -87,6 +87,7 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [
             InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
+            InlineKeyboardButton("🌐 Solo web", callback_data=f"pubweb:{draft.id}"),
             InlineKeyboardButton("✏️ Editar texto", callback_data=f"edit:{draft.id}"),
         ],
         [
@@ -1034,6 +1035,18 @@ class TelegramController:
             await self._update_message_status(
                 query,
                 f"{label}\nBorrador #{draft_id} → Post ID: {fb_post_id}",
+            )
+            return
+
+        if action == "pubweb":
+            await query.answer("Publicando en portal web...")
+            web_id = f"web_only_{draft_id}"
+            self.db.mark_draft_published(draft_id, web_id)
+            if self.web_exporter:
+                asyncio.create_task(self.web_exporter.sync_and_push(f"feat: publicar nota #{draft_id} en portal web"))
+            await self._update_message_status(
+                query,
+                f"🌐 Publicado solo en portal web\nBorrador #{draft_id} → {web_id}",
             )
             return
 

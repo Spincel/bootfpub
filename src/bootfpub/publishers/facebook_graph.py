@@ -118,19 +118,61 @@ class FacebookPagePublisher:
             body = {"raw_text": response.text}
 
         if response.is_error or "error" in body:
-            err = body.get("error", {}) if isinstance(body, dict) else {}
-            msg = err.get("message") or response.text or f"HTTP {response.status_code}"
-            code = err.get("code")
-            detail = f"Meta Graph API error ({code}): {msg}" if code else f"Meta Graph API error: {msg}"
-            raise FacebookPublishError(detail)
+            raise FacebookPublishError(self._format_graph_error(response, body))
 
         return body
+
+    @staticmethod
+    def _format_graph_error(response: httpx.Response, body: dict | object) -> str:
+        err = body.get("error", {}) if isinstance(body, dict) else {}
+        msg = err.get("message") or response.text or f"HTTP {response.status_code}"
+        code = err.get("code")
+        base = f"Meta Graph API error ({code}): {msg}" if code else f"Meta Graph API error: {msg}"
+        if code == 190 or "not accessible" in str(msg).lower():
+            return (
+                f"{base} — La Página de Facebook no está accesible (puede estar restringida, "
+                "no publicada o su token expiró). Revisa Meta Business/Calidad de página y renueva FB_PAGE_ACCESS_TOKEN."
+            )
+        return base
+
+    async def verify_page_access(self) -> tuple[bool, str]:
+        """Verifica si FB_PAGE_ID y FB_PAGE_ACCESS_TOKEN tienen acceso activo a la Página."""
+        if self.dry_run:
+            return True, "Modo DRY_RUN activo (sin conexión real a Meta Graph API)."
+        if not self.page_id or not self.access_token:
+            return False, "Faltan FB_PAGE_ID o FB_PAGE_ACCESS_TOKEN en .env."
+
+        owns_client = self._external_client is None
+        client = self._external_client or httpx.AsyncClient(timeout=20.0)
+        try:
+            url = f"https://graph.facebook.com/{self.api_version}/{self.page_id}"
+            resp = await client.get(
+                url,
+                params={"fields": "id,name,is_published", "access_token": self.access_token},
+            )
+            try:
+                body = resp.json()
+            except ValueError:
+                body = {"raw_text": resp.text}
+            if resp.is_error or (isinstance(body, dict) and "error" in body):
+                return False, self._format_graph_error(resp, body)
+            name = body.get("name") or self.page_id
+            published = body.get("is_published")
+            pub_text = "Publicada" if published is True else ("No publicada" if published is False else "Accesible")
+            return True, f"Página '{name}' ({self.page_id}) conectada correctamente · Estado: {pub_text}."
+        except httpx.HTTPError as exc:
+            return False, f"Error de red consultando Meta Graph API: {exc}"
+        finally:
+            if owns_client:
+                await client.aclose()
 
     async def delete_post(self, fb_post_id: str) -> None:
         """Elimina una publicación ya creada en la Página de Facebook."""
         clean_id = (fb_post_id or "").strip()
         if not clean_id:
             raise FacebookPublishError("El borrador no tiene un ID de publicación de Facebook.")
+        if clean_id.startswith("web_only_"):
+            return
         if self.dry_run or clean_id.startswith("dryrun_"):
             logger.info("[DRY_RUN] Simulando eliminación en Facebook de %s", clean_id)
             return
@@ -147,11 +189,7 @@ class FacebookPagePublisher:
             except ValueError:
                 body = {"raw_text": response.text}
             if response.is_error or (isinstance(body, dict) and "error" in body):
-                err = body.get("error", {}) if isinstance(body, dict) else {}
-                msg = err.get("message") or response.text or f"HTTP {response.status_code}"
-                code = err.get("code")
-                detail = f"Meta Graph API error ({code}): {msg}" if code else f"Meta Graph API error: {msg}"
-                raise FacebookPublishError(detail)
+                raise FacebookPublishError(self._format_graph_error(response, body))
         finally:
             if owns_client:
                 await client.aclose()

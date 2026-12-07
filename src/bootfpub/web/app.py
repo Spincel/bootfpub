@@ -252,6 +252,30 @@ def create_web_app(
         label = "Simulado (DRY_RUN)" if settings.dry_run else "Publicado en Facebook"
         return _redirect_with_flash(f"{label}: borrador #{draft_id} -> {fb_id}")
 
+    async def publish_draft_web(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        form = await request.form()
+        caption_val = form.get("caption")
+        if isinstance(caption_val, str) and caption_val.strip():
+            db.update_draft_caption(draft_id, caption_val)
+
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+
+        web_id = f"web_only_{draft_id}"
+        db.mark_draft_published(draft_id, web_id)
+        if web_exporter:
+            asyncio.create_task(web_exporter.sync_and_push(f"feat: publicar nota #{draft_id} en portal web"))
+            return _redirect_with_flash(f"Publicado en el portal web (sin FB): borrador #{draft_id}")
+        return _redirect_with_flash(
+            f"Marcado para portal web (#{draft_id}), aunque WEB_REPO_PATH no está configurado."
+        )
+
+    async def check_fb_page(request: Request) -> RedirectResponse:
+        ok, message = await publisher.verify_page_access()
+        return _redirect_with_flash(message, "info" if ok else "error")
+
     async def sync_portal(request: Request) -> RedirectResponse:
         if not web_exporter:
             return _redirect_with_flash("Exportador web no configurado.", "error")
@@ -371,6 +395,7 @@ def create_web_app(
         Route("/qr.png", qr_image, methods=["GET"]),
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
+        Route("/facebook/check", check_fb_page, methods=["POST"]),
         Route("/portal/sync", sync_portal, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
@@ -383,6 +408,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/photos/crop/{mode:str}", crop_draft_photo, methods=["POST"]),
         Route("/drafts/{draft_id:int}/photos/clear", clear_draft_media, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/publish-web", publish_draft_web, methods=["POST"]),
         Route("/drafts/{draft_id:int}/unpublish", unpublish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
         Route("/filters", add_word_filter, methods=["POST"]),

@@ -1,6 +1,12 @@
 """Pruebas para extractores web, RSS y utilidades de Facebook."""
 
-from bootfpub.extractors.fb_scraper import _detect_challenge_or_login, _unwrap_fb_redirect
+from bootfpub.extractors.fb_scraper import (
+    _detect_challenge_or_login,
+    _export_fb_cookies_netscape,
+    _unwrap_fb_redirect,
+    is_facebook_video_url,
+    parse_fb_video_og_metadata,
+)
 from bootfpub.extractors.rss_watcher import parse_rss_xml
 from bootfpub.extractors.web_article import (
     canonicalize_url,
@@ -104,3 +110,55 @@ def test_source_published_at_extraction_and_age_calculation() -> None:
     fb_label, fb_old = describe_source_age("4 d", now=now)
     assert fb_old is True
     assert "4 d" in fb_label
+
+
+def test_facebook_video_url_detection_and_og_metadata_parsing() -> None:
+    assert is_facebook_video_url("https://www.facebook.com/reel/1863979444645133/") is True
+    assert (
+        is_facebook_video_url(
+            "https://www.facebook.com/MiguelAngelLunaNoticiasNayarit/videos/1958976648401222/"
+        )
+        is True
+    )
+    assert is_facebook_video_url("https://fb.watch/abc123/") is True
+    assert is_facebook_video_url("https://www.facebook.com/EnPuntoNayarit/posts/123") is False
+
+    body, page_name = parse_fb_video_og_metadata(
+        "76 mil reproducciones · 1,1 mil reacciones | JOVEN MUJER PIERDE LA VIDA EN TEPIC... | Miguel Ángel Luna Noticias",
+        "JOVEN MUJER PIERDE LA VIDA EN TEPIC. Un derrape de motocicleta desató el trágico suceso sobre la avenida Tecnológico.",
+    )
+    assert page_name == "Miguel Ángel Luna Noticias"
+    assert "Un derrape de motocicleta" in body
+    assert "reproducciones" not in body.lower()
+
+    reel_body, reel_page = parse_fb_video_og_metadata(
+        "CERRARON CARRILES CENTRALES DE AVENIDA TECNOLÓGICO | En Punto Nayarit",
+        "Video.",
+    )
+    assert reel_page == "En Punto Nayarit"
+    assert reel_body == "CERRARON CARRILES CENTRALES DE AVENIDA TECNOLÓGICO"
+
+
+def test_export_fb_cookies_netscape(tmp_path) -> None:
+    import json
+
+    state_file = tmp_path / "fb_session.json"
+    out_file = tmp_path / "cookies.txt"
+
+    state_file.write_text(json.dumps({"cookies": [{"name": "datr", "value": "x", "domain": ".facebook.com"}]}))
+    assert _export_fb_cookies_netscape(state_file, out_file) is False
+
+    state_file.write_text(
+        json.dumps(
+            {
+                "cookies": [
+                    {"name": "c_user", "value": "123", "domain": ".facebook.com", "path": "/", "secure": True, "expires": 1900000000},
+                    {"name": "xs", "value": "abc", "domain": ".facebook.com", "path": "/", "secure": True, "expires": 1900000000},
+                ]
+            }
+        )
+    )
+    assert _export_fb_cookies_netscape(state_file, out_file) is True
+    written = out_file.read_text(encoding="utf-8")
+    assert "c_user\t123" in written
+    assert "xs\tabc" in written
