@@ -307,6 +307,8 @@ def create_web_app(
 
     async def check_fb_page(request: Request) -> RedirectResponse:
         ok, message = await publisher.verify_page_access()
+        if not ok:
+            message += " → Para actualizarla, abre la pestaña «📲 Respaldo, FB y Filtros», genera un token nuevo hoy en Graph API Explorer y pégalo en «🔌 Conectar / Cambiar Página de Facebook»."
         return _redirect_with_flash(message, "info" if ok else "error")
 
     async def connect_fb_page(request: Request) -> RedirectResponse:
@@ -316,7 +318,14 @@ def create_web_app(
         try:
             page_id, page_name, page_token = await publisher.resolve_page_connection(token, page_hint)
         except FacebookPublishError as exc:
-            return _redirect_with_flash(f"No se pudo conectar la Página de Facebook: {exc}", "error")
+            err_txt = str(exc)
+            if "190" in err_txt or "invalidated" in err_txt.lower():
+                err_txt = (
+                    "Ese token ya venció o pertenece a la sesión anterior. "
+                    "En Graph API Explorer pulsa primero «Generate Access Token» / «Obtener token de página» "
+                    "(marcando pages_show_list y pages_manage_posts), selecciona 'Zumbido Noticias' y copia el token NUEVO."
+                )
+            return _redirect_with_flash(f"No se pudo conectar la Página de Facebook: {err_txt}", "error")
 
         publisher.page_id = page_id
         publisher.access_token = page_token

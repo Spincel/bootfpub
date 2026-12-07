@@ -761,8 +761,8 @@ def render_dashboard(
           </p>
           <ol class="sub" style="margin:0 0 0.85rem 1.2rem;padding:0;line-height:1.45;">
             <li>Abre <strong>developers.facebook.com/tools/explorer</strong> con tu app seleccionada.</li>
-            <li>En <em>Usuario o página</em>, elige <strong>Obtener token de página</strong> y marca tu página (ej. Zumbido Noticias).</li>
-            <li>Copia el token generado y pégalo abajo (el sistema detecta ID y token de página automáticamente).</li>
+            <li>Asegura los permisos <code>pages_show_list</code>, <code>pages_manage_posts</code> y <code>pages_read_engagement</code>, y pulsa <strong>Generate Access Token</strong> (si te pide iniciar sesión con tu cuenta nueva, acéptalo).</li>
+            <li>En <em>Usuario o página</em>, selecciona tu página nueva (<strong>Zumbido Noticias</strong>), copia el token NUEVO generado hoy y pégalo abajo.</li>
           </ol>
           <form action="/facebook/connect" method="POST" aria-labelledby="fb-connect-heading">
             <div class="field">
