@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
     gemini_image_model: str = "gemini-2.5-flash-image"
+    hf_api_token: str = ""
     video_ai_to_note_image: bool = True
 
     web_repo_path: str = "../zumbidoinformativo-web"

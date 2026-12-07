@@ -180,14 +180,30 @@ class WebPortalExporter:
                 }
             )
 
+        existing_site = {}
+        existing_posts = None
+        if data_file.is_file():
+            try:
+                old_json = json.loads(data_file.read_text(encoding="utf-8"))
+                existing_site = dict(old_json.get("site") or {})
+                existing_posts = old_json.get("posts")
+            except ValueError:
+                pass
+
+        site_obj = {
+            "name": "Zumbido Informativo",
+            "tagline": "Zumbando la Noticia en Nayarit y México",
+            "domain": self.settings.web_site_domain.rstrip("/"),
+            "facebookPageUrl": f"https://www.facebook.com/{self.settings.fb_page_id or '1511578112037084'}",
+        }
+        old_site_cmp = {k: v for k, v in existing_site.items() if k != "updatedAt"}
+        if existing_posts == articles and old_site_cmp == site_obj and "updatedAt" in existing_site:
+            site_obj["updatedAt"] = existing_site["updatedAt"]
+        else:
+            site_obj["updatedAt"] = datetime.now(UTC).isoformat(timespec="seconds")
+
         payload = {
-            "site": {
-                "name": "Zumbido Informativo",
-                "tagline": "Zumbando la Noticia en Nayarit y México",
-                "domain": self.settings.web_site_domain.rstrip("/"),
-                "facebookPageUrl": f"https://www.facebook.com/{self.settings.fb_page_id or '1511578112037084'}",
-                "updatedAt": datetime.now(UTC).isoformat(timespec="seconds"),
-            },
+            "site": site_obj,
             "posts": articles,
         }
         data_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

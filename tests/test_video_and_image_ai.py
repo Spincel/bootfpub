@@ -227,7 +227,7 @@ async def test_video_ai_falls_back_to_generated_image_when_frame_unusable(tmp_pa
         assert out_img.is_file()
         assert out_img.name.startswith("fbv_ai_")
         with Image.open(out_img) as im:
-            assert im.size == (1200, 675)
+            assert im.size == (1080, 1350)
     finally:
         db.close()
 
@@ -244,7 +244,7 @@ async def test_create_editorial_image_with_specs(tmp_path: Path) -> None:
     )
     assert out_img.is_file()
     with Image.open(out_img) as im:
-        assert im.size == (1200, 675)
+        assert im.size == (1080, 1350)
 
 
 async def test_publish_fallback_to_portal_and_discreet_notice(tmp_path: Path) -> None:

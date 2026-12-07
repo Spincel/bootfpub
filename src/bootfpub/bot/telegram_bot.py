@@ -114,8 +114,7 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
     image_count, _ = _count_draft_media(draft)
     rows: list[list[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton("✅ Publicar en FB", callback_data=f"pub:{draft.id}"),
-            InlineKeyboardButton("🌐 Solo web", callback_data=f"pubweb:{draft.id}"),
+            InlineKeyboardButton("✅ Publicar", callback_data=f"pub:{draft.id}"),
             InlineKeyboardButton("⏰ Programar", callback_data=f"sched:{draft.id}"),
         ],
         [

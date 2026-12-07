@@ -1237,10 +1237,7 @@ def _render_draft_card(draft: DraftPost) -> str:
           </details>
           <div class="btn-row">
             <form action="/drafts/{draft.id}/publish" method="POST">
-              <button type="submit" class="primary">✅ Publicar en FB</button>
-            </form>
-            <form action="/drafts/{draft.id}/publish-web" method="POST">
-              <button type="submit">🌐 Solo portal web</button>
+              <button type="submit" class="primary">✅ Publicar</button>
             </form>
             <form action="/drafts/{draft.id}/schedule" method="POST" class="inline-form">
               <input type="time" name="publish_time" value="18:00" style="width:auto;min-height:36px;" aria-label="Hora programada">
