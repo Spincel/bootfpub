@@ -187,12 +187,43 @@ class FacebookPagePublisher:
             return None, (parts[0].replace("-", " ") if parts else "")
         return None, hint
 
+    async def _exchange_long_lived_token(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        app_id: str,
+        app_secret: str,
+    ) -> str:
+        if not app_id.strip() or not app_secret.strip():
+            return token
+        try:
+            resp = await client.get(
+                f"https://graph.facebook.com/{self.api_version}/oauth/access_token",
+                params={
+                    "grant_type": "fb_exchange_token",
+                    "client_id": app_id.strip(),
+                    "client_secret": app_secret.strip(),
+                    "fb_exchange_token": token,
+                },
+            )
+            if not resp.is_error:
+                data = resp.json()
+                exchanged = str(data.get("access_token") or "").strip()
+                if exchanged:
+                    return exchanged
+        except Exception as exc:
+            logger.debug("No se pudo extender el token FB con oauth/access_token: %s", exc)
+        return token
+
     async def resolve_page_connection(
         self,
         token: str,
         target_hint: str = "",
+        *,
+        app_id: str = "",
+        app_secret: str = "",
     ) -> tuple[str, str, str]:
-        """Resuelve (page_id, page_name, page_token) desde un token de Página o de Usuario de Meta."""
+        """Resuelve (page_id, page_name, page_token) y extiende su duración si hay app_id/app_secret."""
         clean_token = token.strip()
         if not clean_token:
             raise FacebookPublishError("Pega un Token de Acceso válido de Meta Graph API.")
@@ -201,6 +232,7 @@ class FacebookPagePublisher:
         owns_client = self._external_client is None
         client = self._external_client or httpx.AsyncClient(timeout=20.0)
         try:
+            clean_token = await self._exchange_long_lived_token(client, clean_token, app_id, app_secret)
             # 1) Probar si es User Access Token con lista de páginas en /me/accounts
             acc_resp = await client.get(
                 f"https://graph.facebook.com/{self.api_version}/me/accounts",

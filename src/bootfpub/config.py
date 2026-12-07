@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     fb_page_id: str = ""
     fb_page_access_token: str = ""
+    fb_app_id: str = ""
+    fb_app_secret: str = ""
     fb_graph_api_version: str = "v22.0"
 
     dry_run: bool = True

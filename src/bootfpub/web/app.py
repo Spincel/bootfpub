@@ -316,7 +316,12 @@ def create_web_app(
         token = str(form.get("page_token") or "").strip()
         page_hint = str(form.get("page_hint") or "").strip()
         try:
-            page_id, page_name, page_token = await publisher.resolve_page_connection(token, page_hint)
+            page_id, page_name, page_token = await publisher.resolve_page_connection(
+                token,
+                page_hint,
+                app_id=settings.fb_app_id,
+                app_secret=settings.fb_app_secret,
+            )
         except FacebookPublishError as exc:
             err_txt = str(exc)
             if "190" in err_txt or "invalidated" in err_txt.lower():
