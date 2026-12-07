@@ -20,8 +20,10 @@ from bootfpub.extractors.source_discovery import (
     discover_source_from_url,
 )
 from bootfpub.media_watermark import DEFAULT_LOGO_PATH, crop_image_top
+from bootfpub.image_creator import create_editorial_image
 from bootfpub.models import DraftPost, PostCategory, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.publish_flow import publish_draft_with_fallback
 from bootfpub.publishers.web_exporter import WebPortalExporter
 from bootfpub.qr_generator import generate_branded_qr
 from bootfpub.scheduler import SourceMonitorService
@@ -240,17 +242,38 @@ def create_web_app(
         draft = db.get_draft(draft_id)
         if not draft:
             return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
-        try:
-            fb_id = await publisher.publish_draft(draft)
-        except FacebookPublishError as exc:
-            db.mark_draft_failed(draft_id, str(exc))
-            return _redirect_with_flash(f"Error publicando #{draft_id}: {exc}", "error")
+        outcome = await publish_draft_with_fallback(
+            db,
+            publisher,
+            draft,
+            web_exporter=web_exporter,
+            commit_msg=f"feat: publicar nota #{draft_id}",
+        )
+        if not outcome.published_anywhere:
+            return _redirect_with_flash(
+                f"Error publicando #{draft_id}: {outcome.fb_error or outcome.web_error}",
+                "error",
+            )
+        badge = outcome.badge(has_web=web_exporter is not None)
+        label = "Simulado (DRY_RUN)" if settings.dry_run else badge
+        return _redirect_with_flash(f"{label} · Borrador #{draft_id}")
 
-        db.mark_draft_published(draft_id, fb_id)
-        if web_exporter:
-            asyncio.create_task(web_exporter.sync_and_push(f"feat: publicar nota #{draft_id}"))
-        label = "Simulado (DRY_RUN)" if settings.dry_run else "Publicado en Facebook"
-        return _redirect_with_flash(f"{label}: borrador #{draft_id} -> {fb_id}")
+    async def generate_draft_image(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        first_line = next((ln.strip() for ln in draft.caption.splitlines() if ln.strip()), "")
+        out_path = settings.downloads_path / f"ai_draft_{draft_id}.jpg"
+        await create_editorial_image(
+            headline=draft.title or first_line or draft.source_name,
+            summary=draft.raw_body or draft.caption,
+            category=draft.category,
+            output_path=out_path,
+            settings=settings,
+        )
+        db.replace_draft_photo(draft_id, str(out_path))
+        return _redirect_with_flash(f"Imagen editorial creada con las especificaciones para borrador #{draft_id}.")
 
     async def publish_draft_web(request: Request) -> RedirectResponse:
         draft_id = int(request.path_params["draft_id"])
@@ -407,6 +430,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/photos/toggle", toggle_draft_photos, methods=["POST"]),
         Route("/drafts/{draft_id:int}/photos/crop/{mode:str}", crop_draft_photo, methods=["POST"]),
         Route("/drafts/{draft_id:int}/photos/clear", clear_draft_media, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/generate-image", generate_draft_image, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish-web", publish_draft_web, methods=["POST"]),
         Route("/drafts/{draft_id:int}/unpublish", unpublish_draft, methods=["POST"]),

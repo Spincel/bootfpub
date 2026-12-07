@@ -715,7 +715,63 @@ async def prepare_content_for_draft(
     category_hint: PostCategory | None = None,
     db: Database | None = None,
 ) -> ExtractedContent:
-    """Descarga imagen principal si falta, detecta/cubre logos ajenos y reescribe con IA."""
+    """Analiza videos/en vivos, descarga/limpia imágenes y reescribe nota con IA."""
+    target_cat = (
+        category_hint
+        if category_hint and category_hint != PostCategory.AUTO
+        else detect_category(content.title, content.body)
+    )
+
+    if settings.video_ai_to_note_image and content.external_id.startswith("fb:") and content.local_media_paths:
+        from bootfpub.video_analyzer import inspect_video_for_note, is_video_file
+
+        video_candidate = next(
+            (Path(p) for p in content.local_media_paths if is_video_file(p) and Path(p).is_file()),
+            None,
+        )
+        if video_candidate is not None:
+            short_hash = hashlib.sha256(content.external_id.encode("utf-8")).hexdigest()[:10]
+            analysis = await inspect_video_for_note(
+                video_path=video_candidate,
+                source_name=content.source_name,
+                existing_caption=content.body,
+                settings=settings,
+                downloads_dir=settings.downloads_path,
+                prefix=f"fbv_{short_hash}",
+            )
+            if analysis:
+                if analysis.headline_hint and not content.title:
+                    content.title = analysis.headline_hint
+                if analysis.facts_summary:
+                    base_body = content.body.strip()
+                    if not base_body:
+                        content.body = analysis.facts_summary
+                    elif analysis.facts_summary.lower()[:40] not in base_body.lower():
+                        content.body = f"{base_body}\n\n{analysis.facts_summary}"
+
+                if analysis.frame_is_usable and analysis.frame_path and analysis.frame_path.is_file():
+                    content.local_media_paths = [str(analysis.frame_path)]
+                else:
+                    from bootfpub.image_creator import create_editorial_image
+
+                    ai_img = settings.downloads_path / f"fbv_ai_{short_hash}.jpg"
+                    await create_editorial_image(
+                        headline=content.title or content.body[:90] or content.source_name,
+                        summary=content.body,
+                        category=target_cat,
+                        output_path=ai_img,
+                        settings=settings,
+                    )
+                    content.local_media_paths = [str(ai_img)]
+                # Retirar copia cruda de video ajeno tras generar nota e imagen limpia
+                if video_candidate.parent == settings.downloads_path:
+                    video_candidate.unlink(missing_ok=True)
+            target_cat = (
+                category_hint
+                if category_hint and category_hint != PostCategory.AUTO
+                else detect_category(content.title, content.body)
+            )
+
     if not content.local_media_paths and content.image_urls:
         img_url = content.image_urls[0]
         if "fbcdn" not in img_url and "scontent" not in img_url:

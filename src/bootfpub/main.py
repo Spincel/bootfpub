@@ -9,7 +9,7 @@ import sys
 
 import uvicorn
 
-from bootfpub.bot.telegram_bot import build_application
+from bootfpub.bot.telegram_bot import build_application, register_bot_commands
 from bootfpub.config import Settings
 from bootfpub.db import Database
 from bootfpub.extractors.fb_scraper import interactive_facebook_login
@@ -62,6 +62,7 @@ async def _run_bot_and_web(
     if not settings.web_enabled:
         async with app:
             await app.start()
+            await register_bot_commands(app)
             assert app.updater is not None
             await app.updater.start_polling()
             try:
@@ -90,6 +91,7 @@ async def _run_bot_and_web(
 
     async with app:
         await app.start()
+        await register_bot_commands(app)
         assert app.updater is not None
         await app.updater.start_polling()
         print(f"[bootfpub] Panel web disponible en http://{settings.web_host}:{settings.web_port}")

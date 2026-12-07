@@ -21,6 +21,7 @@ from bootfpub.extractors.fb_scraper import (
 from bootfpub.extractors.rss_watcher import fetch_rss_entries
 from bootfpub.models import DraftPost, DraftStatus, ExtractedContent, Source, SourceType
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.publish_flow import publish_draft_with_fallback
 from bootfpub.publishers.web_exporter import WebPortalExporter
 
 logger = logging.getLogger(__name__)
@@ -126,22 +127,27 @@ class SourceMonitorService:
                 )
 
                 if source.auto_publish:
-                    try:
-                        fb_id = await self.publisher.publish_draft(draft)
-                        updated = self.db.mark_draft_published(draft.id, fb_id)
-                        if updated:
-                            summary.auto_published.append(updated)
+                    outcome = await publish_draft_with_fallback(
+                        self.db,
+                        self.publisher,
+                        draft,
+                        web_exporter=self.web_exporter,
+                        commit_msg=f"feat: auto-publicar nota #{draft.id}",
+                    )
+                    if outcome.published_anywhere:
+                        summary.auto_published.append(outcome.draft)
                         if on_alert:
-                            prefix = "🧪 [DRY_RUN]" if self.settings.dry_run else "✅"
+                            prefix = "🧪 [DRY_RUN] " if self.settings.dry_run else "🗞 "
+                            status_badge = outcome.badge(has_web=self.web_exporter is not None)
                             await on_alert(
-                                f"{prefix} Publicado automáticamente desde *{source.name}* "
-                                f"(Borrador #{draft.id} → FB `{fb_id}`)"
+                                f"{prefix}#{outcome.draft.id} ({source.name}) · {status_badge}"
                             )
-                    except FacebookPublishError as exc:
-                        self.db.mark_draft_failed(draft.id, str(exc))
-                        summary.errors.append(f"[{source.name}] Error auto-publicando #{draft.id}: {exc}")
+                    else:
+                        summary.errors.append(
+                            f"[{source.name}] Error auto-publicando #{draft.id}: {outcome.fb_error or outcome.web_error}"
+                        )
                         if on_new_draft:
-                            await on_new_draft(draft)
+                            await on_new_draft(outcome.draft)
                 else:
                     pending_candidates.append(draft)
 
@@ -170,25 +176,27 @@ class SourceMonitorService:
                     handled_clusters.add(cluster_id)
                     best = pick_best_cluster_draft(cluster_drafts)
                     if best:
-                        try:
-                            fb_id = await self.publisher.publish_draft(best)
-                            updated = self.db.mark_draft_published(best.id, fb_id)
+                        outcome = await publish_draft_with_fallback(
+                            self.db,
+                            self.publisher,
+                            best,
+                            web_exporter=self.web_exporter,
+                            commit_msg=f"feat: tendencia #{best.id}",
+                        )
+                        if outcome.published_anywhere:
                             self.db.discard_cluster_pending_others(cluster_id, keep_draft_id=best.id)
-                            if updated:
-                                summary.auto_published.append(updated)
-                                if on_trending_published:
-                                    await on_trending_published(updated, sources_in_cluster)
-                                elif on_alert:
-                                    await on_alert(
-                                        f"🔥 Auto-publicado por coincidencia en {len(sources_in_cluster)} medios "
-                                        f"({', '.join(sources_in_cluster)}): Borrador #{updated.id} → FB `{fb_id}`"
-                                    )
+                            summary.auto_published.append(outcome.draft)
+                            if on_trending_published:
+                                await on_trending_published(outcome.draft, sources_in_cluster)
+                            elif on_alert:
+                                status_badge = outcome.badge(has_web=self.web_exporter is not None)
+                                await on_alert(
+                                    f"🔥 Tendencia ({len(sources_in_cluster)} medios) · #{outcome.draft.id} · {status_badge}"
+                                )
                             continue
-                        except FacebookPublishError as exc:
-                            self.db.mark_draft_failed(best.id, str(exc))
-                            summary.errors.append(
-                                f"[Tendencia {cluster_id}] Error auto-publicando #{best.id}: {exc}"
-                            )
+                        summary.errors.append(
+                            f"[Tendencia {cluster_id}] Error auto-publicando #{best.id}: {outcome.fb_error or outcome.web_error}"
+                        )
 
             for draft in pending_candidates:
                 latest = self.db.get_draft(draft.id)
@@ -201,8 +209,5 @@ class SourceMonitorService:
                 summary.new_drafts.append(draft)
                 if on_new_draft:
                     await on_new_draft(draft)
-
-        if summary.auto_published and self.web_exporter:
-            await self.web_exporter.sync_and_push("chore: auto-publicación hacia portal web")
 
         return summary

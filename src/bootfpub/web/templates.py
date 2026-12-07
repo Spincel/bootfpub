@@ -1105,7 +1105,14 @@ def _render_draft_card(draft: DraftPost) -> str:
               {toggle_btn}
               <form action="/drafts/{draft.id}/photos/crop/bottom" method="POST"><button type="submit" class="sm">✂️ Recortar abajo</button></form>
               <form action="/drafts/{draft.id}/photos/crop/top" method="POST"><button type="submit" class="sm">🖼 Mitad superior</button></form>
+              <form action="/drafts/{draft.id}/generate-image" method="POST"><button type="submit" class="sm">🎨 Crear imagen IA</button></form>
               <form action="/drafts/{draft.id}/photos/clear" method="POST"><button type="submit" class="sm danger">🗑 Quitar foto</button></form>
+            </div>
+            """
+        else:
+            photo_controls = f"""
+            <div class="btn-row">
+              <form action="/drafts/{draft.id}/generate-image" method="POST"><button type="submit" class="sm">🎨 Crear imagen IA</button></form>
             </div>
             """
 

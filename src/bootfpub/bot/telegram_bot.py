@@ -7,7 +7,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -36,6 +36,7 @@ from bootfpub.extractors.web_article import (
     make_external_id,
 )
 from bootfpub.media_watermark import crop_image_top, stamp_watermark
+from bootfpub.image_creator import create_editorial_image
 from bootfpub.models import (
     CATEGORY_LABELS,
     DraftPost,
@@ -46,6 +47,7 @@ from bootfpub.models import (
     describe_source_age,
 )
 from bootfpub.publishers.facebook_graph import FacebookPagePublisher, FacebookPublishError
+from bootfpub.publishers.publish_flow import publish_draft_with_fallback
 from bootfpub.publishers.web_exporter import WebPortalExporter
 from bootfpub.qr_generator import generate_branded_qr
 from bootfpub.scheduler import SourceMonitorService
@@ -126,10 +128,14 @@ def build_draft_keyboard(draft: DraftPost) -> InlineKeyboardMarkup:
         ])
         rows.append([
             InlineKeyboardButton("📷 Cambiar foto", callback_data=f"chpic:{draft.id}"),
+            InlineKeyboardButton("🎨 Crear imagen", callback_data=f"mkimg:{draft.id}"),
             InlineKeyboardButton("🗑 Quitar foto", callback_data=f"nopic:{draft.id}"),
         ])
     else:
-        rows.append([InlineKeyboardButton("📷 Agregar foto", callback_data=f"chpic:{draft.id}")])
+        rows.append([
+            InlineKeyboardButton("🎨 Crear imagen", callback_data=f"mkimg:{draft.id}"),
+            InlineKeyboardButton("📷 Agregar foto", callback_data=f"chpic:{draft.id}"),
+        ])
     if draft.link_url:
         rows.append([InlineKeyboardButton("🔗 Ver nota original", url=draft.link_url)])
     return InlineKeyboardMarkup(rows)
@@ -378,23 +384,31 @@ class TelegramController:
         draft: DraftPost,
         matched_sources: list[str],
     ) -> None:
-        """Notifica en Telegram una publicación automática por coincidencia con botón de eliminar."""
+        """Notifica discretamente en Telegram una auto-publicación y sus canales."""
         mode_tag = "🧪 [DRY_RUN] " if self.settings.dry_run else ""
-        sources_txt = ", ".join(matched_sources)
+        fb_id = str(draft.fb_post_id or "")
+        fb_ok = bool(fb_id) and not fb_id.startswith("web_only_")
+        portal_ok = bool(self.web_exporter) or fb_id.startswith("web_only_")
+        channels_badge = f"FB {'✅' if fb_ok else '❌'} · Portal {'✅' if portal_ok else '➖'}"
+        sources_txt = ", ".join(matched_sources[:3])
+        if len(matched_sources) > 3:
+            sources_txt += f" (+{len(matched_sources) - 3})"
         header = (
-            f"{mode_tag}🔥 Publicado automáticamente en Facebook\n"
-            f"Detectado en {len(matched_sources)} medios: {sources_txt}\n"
-            f"Post ID: {draft.fb_post_id or 'N/A'}"
+            f"{mode_tag}🔥 Auto-publicado #{draft.id} ({len(matched_sources)} medios: {sources_txt})\n"
+            f"{channels_badge}"
         )
         body = f"{header}\n\n{draft.caption}".strip()
         if len(body) > 3800:
             body = f"{body[:3797]}..."
 
+        del_label = "🗑 Retirar del portal" if not fb_ok else "🗑 Eliminar de Facebook y Portal"
         buttons: list[list[InlineKeyboardButton]] = [
-            [InlineKeyboardButton("🗑 Eliminar de Facebook y Portal", callback_data=f"unpub:{draft.id}")]
+            [InlineKeyboardButton(del_label, callback_data=f"unpub:{draft.id}")]
         ]
-        if draft.fb_post_id and not str(draft.fb_post_id).startswith("dryrun_"):
-            buttons.append([InlineKeyboardButton("🔗 Ver en Facebook", url=f"https://www.facebook.com/{draft.fb_post_id}")])
+        if fb_ok and fb_id and not fb_id.startswith("dryrun_"):
+            buttons.append([InlineKeyboardButton("🔗 Ver en Facebook", url=f"https://www.facebook.com/{fb_id}")])
+        elif portal_ok and self.settings.web_site_domain:
+            buttons.append([InlineKeyboardButton("🌐 Ver Portal", url=self.settings.web_site_domain.rstrip("/"))])
         keyboard = InlineKeyboardMarkup(buttons)
 
         existing_local = [Path(p) for p in draft.local_media_paths if Path(p).is_file()]
@@ -449,6 +463,8 @@ class TelegramController:
             "/pausar <id> | /activar <id> | /eliminar <id> — Gestionar fuentes\n"
             "/revisar — Buscar notas nuevas ahora mismo\n"
             "/pendientes — Ver cola de borradores sin publicar\n"
+            "/creaimagen <tema o #id> — Crear imagen editorial con nuestras especificaciones\n"
+            "/estado — Verificar estado de Facebook y portal web\n"
             "/sincronizar — Actualizar el portal web en GitHub/Vercel\n"
             "/qr — Obtener el código QR del buzón ciudadano para tu página\n"
             "/bloquear <id> | /desbloquear <id> — Bloquear remitentes de spam\n"
@@ -773,6 +789,94 @@ class TelegramController:
         )
         await self.send_draft_preview(context.bot, msg.chat_id, draft)
 
+    async def _generate_and_send_image_for_target(
+        self,
+        bot: Any,
+        chat_id: int,
+        msg: Any,
+        target_arg: str,
+    ) -> None:
+        clean_arg = target_arg.strip()
+        if clean_arg.lstrip("#").isdigit():
+            draft_id = int(clean_arg.lstrip("#"))
+            draft = self.db.get_draft(draft_id)
+            if not draft:
+                await msg.reply_text(f"No encontré el borrador #{draft_id}.")
+                return
+            wait_msg = await msg.reply_text(f"🎨 Creando imagen editorial para borrador #{draft_id}...")
+            first_line = next((ln.strip() for ln in draft.caption.splitlines() if ln.strip()), "")
+            out_path = self.settings.downloads_path / f"ai_draft_{draft.id}.jpg"
+            await create_editorial_image(
+                headline=draft.title or first_line or draft.source_name,
+                summary=draft.raw_body or draft.caption,
+                category=draft.category,
+                output_path=out_path,
+                settings=self.settings,
+            )
+            updated = self.db.replace_draft_photo(draft.id, str(out_path))
+            await wait_msg.delete()
+            if updated:
+                await self.send_draft_preview(bot, chat_id, updated)
+            return
+
+        chosen_cat, topic = _parse_category_prefix(clean_arg)
+        wait_msg = await msg.reply_text("🎨 Creando imagen y borrador editorial...")
+        cat = chosen_cat or PostCategory.NOTICIA
+        out_path = self.settings.downloads_path / f"ai_tg_{chat_id}_{msg.message_id}.jpg"
+        await create_editorial_image(
+            headline=topic,
+            summary=topic,
+            category=cat,
+            output_path=out_path,
+            settings=self.settings,
+            custom_prompt=topic,
+        )
+        content = ExtractedContent(
+            external_id=make_external_id("tgimg", f"{chat_id}:{msg.message_id}"),
+            source_name="Telegram",
+            title=topic[:120],
+            body=topic,
+            local_media_paths=[str(out_path)],
+        )
+        content = await prepare_content_for_draft(content, self.settings, category_hint=chosen_cat, db=self.db)
+        draft = self.db.create_draft(
+            content=content,
+            include_attribution=False,
+            category=chosen_cat,
+            slogan=self.settings.page_slogan,
+        )
+        await wait_msg.delete()
+        await self.send_draft_preview(bot, chat_id, draft)
+
+    async def cmd_creaimagen(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        raw_arg = " ".join(context.args or []).strip()
+        msg = update.effective_message
+        if not raw_arg:
+            await msg.reply_text(
+                "🎨 Crea una imagen editorial con el estilo de Zumbido Informativo:\n"
+                "• Para un borrador sin foto: /creaimagen #534\n"
+                "• Desde un tema nuevo: /creaimagen Accidente vial en avenida Tecnológico"
+            )
+            return
+        await self._generate_and_send_image_for_target(context.bot, msg.chat_id, msg, raw_arg)
+
+    async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        ok, fb_msg = await self.publisher.verify_page_access()
+        fb_icon = "✅" if ok else "❌"
+        portal = self.settings.web_site_domain.rstrip("/")
+        pending = len(self.db.list_drafts(status=DraftStatus.PENDING, limit=200))
+        await update.effective_message.reply_text(
+            f"🔌 Facebook {fb_icon}: {fb_msg}\n"
+            f"🌐 Portal web: {portal}\n"
+            f"🗂 Pendientes: {pending}"
+        )
+
     async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         user = update.effective_user
         is_admin = self.is_authorized(user.id if user else None)
@@ -801,6 +905,12 @@ class TelegramController:
                     await self.send_draft_preview(context.bot, msg.chat_id, updated)
                 else:
                     await msg.reply_text("El borrador ya no existe.")
+                return
+
+        if is_admin and text.lower().startswith(("crea imagen ", "crear imagen ")):
+            topic_arg = text.split(maxsplit=2)[2].strip() if len(text.split(maxsplit=2)) == 3 else ""
+            if topic_arg:
+                await self._generate_and_send_image_for_target(context.bot, msg.chat_id, msg, topic_arg)
                 return
 
         if not is_admin and len(text) < 12 and not extract_urls_from_text(text):
@@ -973,6 +1083,22 @@ class TelegramController:
                 )
             return
 
+        if action == "mkimg":
+            await query.answer("Creando imagen editorial...")
+            first_line = next((ln.strip() for ln in draft.caption.splitlines() if ln.strip()), "")
+            out_path = self.settings.downloads_path / f"ai_draft_{draft.id}.jpg"
+            await create_editorial_image(
+                headline=draft.title or first_line or draft.source_name,
+                summary=draft.raw_body or draft.caption,
+                category=draft.category,
+                output_path=out_path,
+                settings=self.settings,
+            )
+            updated = self.db.replace_draft_photo(draft_id, str(out_path))
+            if updated and query.message:
+                await self.send_draft_preview(context.bot, query.message.chat_id, updated)
+            return
+
         if action == "nopic":
             updated = self.db.clear_draft_media(draft_id)
             if updated:
@@ -1020,21 +1146,25 @@ class TelegramController:
             return
 
         if action == "pub":
-            await query.answer("Publicando en Facebook...")
-            try:
-                fb_post_id = await self.publisher.publish_draft(draft)
-            except FacebookPublishError as exc:
-                self.db.mark_draft_failed(draft_id, str(exc))
-                await query.message.reply_text(f"❌ Error publicando #{draft_id}: {exc}")
+            await query.answer("Publicando...")
+            outcome = await publish_draft_with_fallback(
+                self.db,
+                self.publisher,
+                draft,
+                web_exporter=self.web_exporter,
+                commit_msg=f"feat: publicar nota #{draft_id}",
+            )
+            if not outcome.published_anywhere:
+                await query.message.reply_text(
+                    f"❌ Error publicando #{draft_id}: {outcome.fb_error or outcome.web_error}"
+                )
                 return
 
-            self.db.mark_draft_published(draft_id, fb_post_id)
-            if self.web_exporter:
-                asyncio.create_task(self.web_exporter.sync_and_push(f"feat: publicar nota #{draft_id}"))
-            label = "🧪 Simulado (DRY_RUN)" if self.settings.dry_run else "✅ Publicado en Facebook"
+            mode_prefix = "🧪 [DRY_RUN] " if self.settings.dry_run else ""
+            badge = outcome.badge(has_web=self.web_exporter is not None)
             await self._update_message_status(
                 query,
-                f"{label}\nBorrador #{draft_id} → Post ID: {fb_post_id}",
+                f"{mode_prefix}{badge} · #{draft_id}",
             )
             return
 
@@ -1157,6 +1287,30 @@ class TelegramController:
             logger.info("Web sync: %s", res.message)
 
 
+BOT_COMMANDS: list[tuple[str, str]] = [
+    ("start", "Inicio e instrucciones"),
+    ("pendientes", "Ver borradores por aprobar"),
+    ("revisar", "Revisar páginas ahora"),
+    ("redactar", "Redactar nota con IA"),
+    ("creaimagen", "Crear imagen para nota o tema"),
+    ("fuentes", "Ver páginas monitoreadas"),
+    ("estado", "Estado de Facebook y portal web"),
+    ("sincronizar", "Sincronizar portal web ahora"),
+    ("qr", "Código QR ciudadano"),
+    ("cancelar", "Cancelar edición actual"),
+]
+
+
+async def register_bot_commands(app: Application) -> None:
+    """Registra el menú persistente de comandos (botón Menú) en Telegram."""
+    commands = [BotCommand(cmd, desc) for cmd, desc in BOT_COMMANDS]
+    try:
+        await app.bot.set_my_commands(commands)
+        logger.info("Menú de comandos registrado en Telegram (%s comandos).", len(commands))
+    except Exception as exc:
+        logger.warning("No se pudo registrar menú de comandos en Telegram: %s", exc)
+
+
 def build_application(
     settings: Settings,
     db: Database,
@@ -1182,6 +1336,7 @@ def build_application(
         .read_timeout(30)
         .write_timeout(30)
         .connect_timeout(15)
+        .post_init(register_bot_commands)
         .build()
     )
     app.bot_data["controller"] = controller
@@ -1197,6 +1352,8 @@ def build_application(
     app.add_handler(CommandHandler(["revisar", "check"], controller.cmd_check_now))
     app.add_handler(CommandHandler(["pendientes", "queue"], controller.cmd_queue))
     app.add_handler(CommandHandler(["redactar", "write"], controller.cmd_redactar))
+    app.add_handler(CommandHandler(["creaimagen", "crear_imagen", "imagen"], controller.cmd_creaimagen))
+    app.add_handler(CommandHandler(["estado", "status"], controller.cmd_status))
     app.add_handler(CommandHandler(["sincronizar", "syncweb"], controller.cmd_sync_web))
     app.add_handler(CommandHandler(["qr"], controller.cmd_qr))
     app.add_handler(CommandHandler(["bloquear", "block"], controller.cmd_block_user))
