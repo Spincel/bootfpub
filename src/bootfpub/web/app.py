@@ -13,7 +13,8 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from bootfpub.config import Settings
+from bootfpub.backup import create_full_backup
+from bootfpub.config import Settings, update_env_values
 from bootfpub.db import Database
 from bootfpub.extractors.source_discovery import (
     SourceDiscoveryError,
@@ -51,6 +52,7 @@ def create_web_app(
     telegram_controller: Any = None,
     telegram_bot: Any = None,
     web_exporter: WebPortalExporter | None = None,
+    env_path: Path = Path(".env"),
 ) -> Starlette:
     """Construye la app web local conectada a la base de datos y servicios de bootfpub."""
 
@@ -299,6 +301,54 @@ def create_web_app(
         ok, message = await publisher.verify_page_access()
         return _redirect_with_flash(message, "info" if ok else "error")
 
+    async def connect_fb_page(request: Request) -> RedirectResponse:
+        form = await request.form()
+        token = str(form.get("page_token") or "").strip()
+        page_hint = str(form.get("page_hint") or "").strip()
+        try:
+            page_id, page_name, page_token = await publisher.resolve_page_connection(token, page_hint)
+        except FacebookPublishError as exc:
+            return _redirect_with_flash(f"No se pudo conectar la Página de Facebook: {exc}", "error")
+
+        publisher.page_id = page_id
+        publisher.access_token = page_token
+        settings.fb_page_id = page_id
+        settings.fb_page_access_token = page_token
+        if env_path.is_file():
+            update_env_values(
+                {"FB_PAGE_ID": page_id, "FB_PAGE_ACCESS_TOKEN": page_token},
+                env_path=env_path,
+            )
+        return _redirect_with_flash(
+            f"✅ Página conectada: '{page_name}' (ID: {page_id}). Token guardado y activo."
+        )
+
+    async def republish_draft_fb(request: Request) -> RedirectResponse:
+        draft_id = int(request.path_params["draft_id"])
+        draft = db.get_draft(draft_id)
+        if not draft:
+            return _redirect_with_flash(f"No existe el borrador #{draft_id}.", "error")
+        try:
+            new_fb_id = await publisher.publish_draft(draft)
+        except FacebookPublishError as exc:
+            return _redirect_with_flash(f"No se pudo re-publicar #{draft_id} en FB: {exc}", "error")
+        db.mark_draft_published(draft_id, new_fb_id)
+        if web_exporter:
+            asyncio.create_task(web_exporter.sync_and_push(f"chore: re-publicar nota #{draft_id} en nueva página"))
+        return _redirect_with_flash(f"♻️ Nota #{draft_id} re-publicada en Facebook -> {new_fb_id}")
+
+    async def create_backup_post(request: Request) -> RedirectResponse:
+        res = await asyncio.to_thread(create_full_backup, settings, db, include_media=True)
+        size_mb = res.size_bytes / (1024 * 1024)
+        return _redirect_with_flash(
+            f"💾 Respaldo guardado ({res.zip_path.name}): {res.published_count} notas publicadas, "
+            f"{res.media_count} archivos ({size_mb:.2f} MB)."
+        )
+
+    async def download_backup(request: Request) -> FileResponse:
+        res = await asyncio.to_thread(create_full_backup, settings, db, include_media=True)
+        return FileResponse(res.zip_path, media_type="application/zip", filename=res.zip_path.name)
+
     async def sync_portal(request: Request) -> RedirectResponse:
         if not web_exporter:
             return _redirect_with_flash("Exportador web no configurado.", "error")
@@ -419,6 +469,9 @@ def create_web_app(
         Route("/sources", add_source, methods=["POST"]),
         Route("/sources/check", check_sources_now, methods=["POST"]),
         Route("/facebook/check", check_fb_page, methods=["POST"]),
+        Route("/facebook/connect", connect_fb_page, methods=["POST"]),
+        Route("/backup/create", create_backup_post, methods=["POST"]),
+        Route("/backup/download", download_backup, methods=["GET"]),
         Route("/portal/sync", sync_portal, methods=["POST"]),
         Route("/sources/{source_id:int}/toggle", toggle_source, methods=["POST"]),
         Route("/sources/{source_id:int}/auto", toggle_auto, methods=["POST"]),
@@ -433,6 +486,7 @@ def create_web_app(
         Route("/drafts/{draft_id:int}/generate-image", generate_draft_image, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish", publish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/publish-web", publish_draft_web, methods=["POST"]),
+        Route("/drafts/{draft_id:int}/republish-fb", republish_draft_fb, methods=["POST"]),
         Route("/drafts/{draft_id:int}/unpublish", unpublish_draft, methods=["POST"]),
         Route("/drafts/{draft_id:int}/discard", discard_draft, methods=["POST"]),
         Route("/filters", add_word_filter, methods=["POST"]),

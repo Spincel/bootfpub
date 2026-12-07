@@ -633,7 +633,7 @@ def render_dashboard(
       <div class="tablist" role="tablist" aria-label="Secciones del panel">
         <button type="button" class="tab-btn" role="tab" id="tab-drafts" aria-controls="panel-drafts" aria-selected="true">📰 Publicaciones ({len(filtered_drafts)})</button>
         <button type="button" class="tab-btn" role="tab" id="tab-sources" aria-controls="panel-sources" aria-selected="false">📡 Páginas ({len(sources)})</button>
-        <button type="button" class="tab-btn" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false">📲 QR y Filtros</button>
+        <button type="button" class="tab-btn" role="tab" id="tab-tools" aria-controls="panel-tools" aria-selected="false">📲 Respaldo, FB y Filtros</button>
       </div>
       <div class="btn-row">
         <button type="button" class="gold" id="quick-add-source">+ Agregar página</button>
@@ -744,6 +744,49 @@ def render_dashboard(
     </section>
 
     <section id="panel-tools" class="tab-panel" role="tabpanel" aria-labelledby="tab-tools" hidden>
+      <div class="grid-2" style="margin-bottom:1.1rem;">
+        <section class="panel" aria-labelledby="fb-connect-heading">
+          <h2 id="fb-connect-heading">🔌 Conectar / Cambiar Página de Facebook</h2>
+          <p class="sub" style="margin-bottom:0.75rem;">
+            Página actual configurada: <strong>{escape(settings.fb_page_id or "Sin configurar")}</strong>.
+            Si creaste una página nueva (ej. <em>Zumbido Noticias</em>) o Meta invalidó la sesión tras un cambio de contraseña:
+          </p>
+          <ol class="sub" style="margin:0 0 0.85rem 1.2rem;padding:0;line-height:1.45;">
+            <li>Abre <strong>developers.facebook.com/tools/explorer</strong> con tu app seleccionada.</li>
+            <li>En <em>Usuario o página</em>, elige <strong>Obtener token de página</strong> y marca tu página (ej. Zumbido Noticias).</li>
+            <li>Copia el token generado y pégalo abajo (el sistema detecta ID y token de página automáticamente).</li>
+          </ol>
+          <form action="/facebook/connect" method="POST" aria-labelledby="fb-connect-heading">
+            <div class="field">
+              <label for="fb-page-hint">Enlace, ID o nombre de la nueva página</label>
+              <input type="text" id="fb-page-hint" name="page_hint" value="https://www.facebook.com/profile.php?id=61597309081423" placeholder="Ej. Zumbido Noticias o URL de la página">
+            </div>
+            <div class="field">
+              <label for="fb-page-token">Token de Meta Graph API Explorer *</label>
+              <input type="password" id="fb-page-token" name="page_token" required placeholder="EAA...">
+            </div>
+            <div class="btn-row">
+              <button type="submit" class="primary">🔌 Conectar y guardar en .env</button>
+            </div>
+          </form>
+        </section>
+
+        <section class="panel" aria-labelledby="backup-heading">
+          <h2 id="backup-heading">💾 Respaldo Histórico de Publicaciones</h2>
+          <p class="sub" style="margin-bottom:0.85rem;">
+            Aunque una página de Facebook se cierre o borre, tus notas e imágenes siguen seguras aquí (<strong>{published_count}</strong> en vista reciente + base SQLite completa y portal web).
+            Descarga un ZIP portable con base de datos, JSON, Markdown y todas las fotos/videos publicados.
+          </p>
+          <div class="btn-row">
+            <a class="btn-link primary" href="/backup/download">💾 Descargar respaldo completo (.ZIP)</a>
+            <form action="/backup/create" method="POST">
+              <button type="submit">📦 Guardar copia en servidor</button>
+            </form>
+          </div>
+          <p class="hint" style="margin-top:0.7rem;">También puedes pedir el respaldo directo en tu Telegram con <strong>/respaldo</strong> (se genera respaldo automático diario en <code>data/backups/</code>).</p>
+        </section>
+      </div>
+
       <div class="grid-2">
         <section class="panel" aria-labelledby="qr-heading">
           <h2 id="qr-heading">Código QR · La Audiencia Zumba (Telegram)</h2>
@@ -1163,10 +1206,16 @@ def _render_draft_card(draft: DraftPost) -> str:
             if draft.status == DraftStatus.PUBLISHED and draft.fb_post_id
             else ""
         )
+        repub_btn = (
+            f'<form action="/drafts/{draft.id}/republish-fb" method="POST"><button type="submit" class="sm">♻️ Re-publicar en nueva FB</button></form>'
+            if draft.status == DraftStatus.PUBLISHED
+            else ""
+        )
         footer_html = f"""
         <div class="fb-card-footer">
           {fb_html}
           <div class="btn-row">
+            {repub_btn}
             {unpub_btn}
             {link_html}
           </div>

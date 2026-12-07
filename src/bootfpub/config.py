@@ -90,3 +90,30 @@ class Settings(BaseSettings):
         self.db_file.parent.mkdir(parents=True, exist_ok=True)
         self.downloads_path.mkdir(parents=True, exist_ok=True)
         self.fb_session_path.parent.mkdir(parents=True, exist_ok=True)
+
+
+def update_env_values(updates: dict[str, str], env_path: Path = Path(".env")) -> None:
+    """Actualiza o agrega variables clave=valor en .env preservando comentarios."""
+    clean_updates = {k.strip(): str(v).replace("\n", "").strip() for k, v in updates.items() if k.strip()}
+    if not clean_updates:
+        return
+
+    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.is_file() else []
+    seen: set[str] = set()
+    new_lines: list[str] = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in clean_updates:
+                new_lines.append(f"{key}={clean_updates[key]}")
+                seen.add(key)
+                continue
+        new_lines.append(line)
+
+    for key, value in clean_updates.items():
+        if key not in seen:
+            new_lines.append(f"{key}={value}")
+
+    env_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 
@@ -162,6 +164,107 @@ class FacebookPagePublisher:
             return True, f"Página '{name}' ({self.page_id}) conectada correctamente · Estado: {pub_text}."
         except httpx.HTTPError as exc:
             return False, f"Error de red consultando Meta Graph API: {exc}"
+        finally:
+            if owns_client:
+                await client.aclose()
+
+    @staticmethod
+    def _extract_hint_id_and_name(target_hint: str) -> tuple[str | None, str]:
+        hint = target_hint.strip()
+        if not hint:
+            return None, ""
+        if hint.isdigit():
+            return hint, ""
+        if hint.startswith(("http://", "https://")):
+            parsed = urlparse(hint)
+            qs = parse_qs(parsed.query)
+            if "id" in qs and qs["id"] and qs["id"][0].strip().isdigit():
+                return qs["id"][0].strip(), ""
+            parts = [seg for seg in parsed.path.split("/") if seg and seg not in ("people",)]
+            for seg in reversed(parts):
+                if seg.isdigit():
+                    return seg, ""
+            return None, (parts[0].replace("-", " ") if parts else "")
+        return None, hint
+
+    async def resolve_page_connection(
+        self,
+        token: str,
+        target_hint: str = "",
+    ) -> tuple[str, str, str]:
+        """Resuelve (page_id, page_name, page_token) desde un token de Página o de Usuario de Meta."""
+        clean_token = token.strip()
+        if not clean_token:
+            raise FacebookPublishError("Pega un Token de Acceso válido de Meta Graph API.")
+
+        hint_id, hint_name = self._extract_hint_id_and_name(target_hint)
+        owns_client = self._external_client is None
+        client = self._external_client or httpx.AsyncClient(timeout=20.0)
+        try:
+            # 1) Probar si es User Access Token con lista de páginas en /me/accounts
+            acc_resp = await client.get(
+                f"https://graph.facebook.com/{self.api_version}/me/accounts",
+                params={"fields": "id,name,access_token,link", "access_token": clean_token},
+            )
+            if not acc_resp.is_error:
+                acc_data = acc_resp.json()
+                pages = acc_data.get("data", []) if isinstance(acc_data, dict) else []
+                if pages:
+                    chosen = None
+                    if hint_id:
+                        chosen = next(
+                            (p for p in pages if str(p.get("id")) == hint_id or hint_id in str(p.get("link") or "")),
+                            None,
+                        )
+                    if not chosen and hint_name:
+                        lowered = hint_name.lower()
+                        chosen = next((p for p in pages if lowered in str(p.get("name") or "").lower()), None)
+                    if not chosen and len(pages) == 1:
+                        chosen = pages[0]
+                    if not chosen:
+                        available = ", ".join(f"{p.get('name')} ({p.get('id')})" for p in pages)
+                        raise FacebookPublishError(
+                            f"El token tiene varias páginas ({available}); indica el ID o nombre exacto."
+                        )
+                    p_id = str(chosen.get("id") or "").strip()
+                    p_name = str(chosen.get("name") or p_id).strip()
+                    p_tok = str(chosen.get("access_token") or clean_token).strip()
+                    if not p_id:
+                        raise FacebookPublishError("Meta no devolvió el ID de la página seleccionada.")
+                    return p_id, p_name, p_tok
+
+            # 2) Probar si el token ya es un Page Access Token directo (/me?fields=id,name)
+            me_resp = await client.get(
+                f"https://graph.facebook.com/{self.api_version}/me",
+                params={"fields": "id,name,link", "access_token": clean_token},
+            )
+            try:
+                me_body = me_resp.json()
+            except ValueError:
+                me_body = {"raw_text": me_resp.text}
+            if me_resp.is_error or (isinstance(me_body, dict) and "error" in me_body):
+                raise FacebookPublishError(self._format_graph_error(me_resp, me_body))
+
+            p_id = str(me_body.get("id") or "").strip()
+            p_name = str(me_body.get("name") or p_id).strip()
+            if not p_id:
+                raise FacebookPublishError("No se pudo leer el ID de la Página desde /me.")
+
+            # Verificar que el endpoint de la Página responda (si es User token sin pages_show_list fallará aquí)
+            page_resp = await client.get(
+                f"https://graph.facebook.com/{self.api_version}/{p_id}",
+                params={"fields": "id,name,is_published", "access_token": clean_token},
+            )
+            try:
+                page_body = page_resp.json()
+            except ValueError:
+                page_body = {"raw_text": page_resp.text}
+            if page_resp.is_error or (isinstance(page_body, dict) and "error" in page_body):
+                raise FacebookPublishError(
+                    "El token parece ser de usuario sin acceso a la página o falta seleccionar la Página en Graph API Explorer. "
+                    + self._format_graph_error(page_resp, page_body)
+                )
+            return p_id, str(page_body.get("name") or p_name), clean_token
         finally:
             if owns_client:
                 await client.aclose()

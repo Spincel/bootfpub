@@ -17,6 +17,7 @@ from telegram.ext import (
     filters,
 )
 
+from bootfpub.backup import create_full_backup
 from bootfpub.config import Settings
 from bootfpub.db import Database
 from bootfpub.editorial import prepare_content_for_draft
@@ -1239,6 +1240,36 @@ class TelegramController:
         res = await self.web_exporter.sync_and_push("chore: sincronización manual desde Telegram")
         await wait_msg.edit_text(f"🌐 {res.message}")
 
+    async def cmd_respaldo(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self.is_authorized(update.effective_user.id if update.effective_user else None):
+            await self._reject_unauthorized(update)
+            return
+        wait_msg = await update.effective_message.reply_text("💾 Generando archivo de respaldo...")
+        res = await asyncio.to_thread(create_full_backup, self.settings, self.db, include_media=True)
+        # Telegram bot sendDocument máximo práctico 48 MB; si pesa más por multimedia, enviar versión compacta
+        if res.size_bytes > 48 * 1024 * 1024:
+            res = await asyncio.to_thread(create_full_backup, self.settings, self.db, include_media=False)
+        size_mb = res.size_bytes / (1024 * 1024)
+        media_note = f"{res.media_count} archivos media" if res.includes_media else "modo compacto (sin media pesada)"
+        with res.zip_path.open("rb") as fh:
+            await update.effective_message.reply_document(
+                document=fh,
+                filename=res.zip_path.name,
+                caption=(
+                    f"💾 Respaldo Zumbido Informativo\n"
+                    f"• Publicadas: {res.published_count} ({res.total_drafts} totales)\n"
+                    f"• Adjuntos: {media_note} · {size_mb:.2f} MB"
+                ),
+            )
+        await wait_msg.delete()
+
+    async def scheduled_daily_backup_job(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        try:
+            res = await asyncio.to_thread(create_full_backup, self.settings, self.db, include_media=True)
+            logger.info("Respaldo automático creado: %s (%s publicadas)", res.zip_path.name, res.published_count)
+        except Exception:
+            logger.exception("Error creando respaldo automático diario")
+
     async def cmd_qr(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self.is_authorized(update.effective_user.id if update.effective_user else None):
             await self._reject_unauthorized(update)
@@ -1296,6 +1327,7 @@ BOT_COMMANDS: list[tuple[str, str]] = [
     ("fuentes", "Ver páginas monitoreadas"),
     ("estado", "Estado de Facebook y portal web"),
     ("sincronizar", "Sincronizar portal web ahora"),
+    ("respaldo", "Descargar respaldo en ZIP"),
     ("qr", "Código QR ciudadano"),
     ("cancelar", "Cancelar edición actual"),
 ]
@@ -1355,6 +1387,7 @@ def build_application(
     app.add_handler(CommandHandler(["creaimagen", "crear_imagen", "imagen"], controller.cmd_creaimagen))
     app.add_handler(CommandHandler(["estado", "status"], controller.cmd_status))
     app.add_handler(CommandHandler(["sincronizar", "syncweb"], controller.cmd_sync_web))
+    app.add_handler(CommandHandler(["respaldo", "backup"], controller.cmd_respaldo))
     app.add_handler(CommandHandler(["qr"], controller.cmd_qr))
     app.add_handler(CommandHandler(["bloquear", "block"], controller.cmd_block_user))
     app.add_handler(CommandHandler(["desbloquear", "unblock"], controller.cmd_unblock_user))
@@ -1377,6 +1410,13 @@ def build_application(
             controller.scheduled_web_sync_job,
             interval=settings.web_sync_interval_minutes * 60,
             first=60,
+        )
+
+    if app.job_queue:
+        app.job_queue.run_repeating(
+            controller.scheduled_daily_backup_job,
+            interval=24 * 60 * 60,
+            first=120,
         )
 
     return app
